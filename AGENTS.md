@@ -17,7 +17,7 @@ in `ISSUES.md` (file, what breaks, how to reproduce) and leave their file as it 
 
 - First lines are the header of the task owner:
   ```python
-  # Author: Yash Srivastava (<Student ID>)        or   # Author: Praharsha Nelaturi (<Student ID>)
+  # Author: Yash Srivastava (90811621)        or   # Author: Praharsha Nelaturi (94725656)
   # File: <path> — <one-line purpose>
   ```
 - Every module, class, function and method has a docstring: what it does, args, return value.
