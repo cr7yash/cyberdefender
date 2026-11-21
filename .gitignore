@@ -1,0 +1,18 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# LLM response cache (common/llm_client.py)
+.cache/
+
+# Generated runs: only the committed sample run is kept
+output/*
+!output/sample_run/
+
+# OS / editor
+.DS_Store
+
+# Course spec PDF: course material, not part of our repo
+SWE270P*.pdf

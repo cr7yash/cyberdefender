@@ -1,0 +1,9 @@
+mcp[cli]>=2.3
+httpx>=0.28
+streamlit>=1.40
+pytest>=8.0
+pydantic>=2.7
+pyyaml>=6.0
+# The generated CyberDefender app imports these when pytest runs it
+scikit-learn>=1.5
+cryptography>=43

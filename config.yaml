@@ -1,0 +1,31 @@
+# Author: Yash Srivastava (90811621)
+# File: config.yaml — runtime settings for the AI Coder (read by common/config.py)
+
+ollama:
+  url: http://localhost:11434
+  timeout_s: 600        # a 7B model on a laptop can take minutes for a long module
+  keep_alive: 30m       # keep the model loaded between calls
+
+# Model per agent. Agents not listed use `default`.
+models:
+  default: qwen2.5-coder:7b
+  debugger: llama3.1:8b # needs Ollama tool calling (set by the day-1 check)
+
+temperature: 0.2
+
+# Completion token cap per agent (Ollama `num_predict`). Agents not listed use `default`.
+max_tokens:
+  default: 1024
+  requirements: 1536
+  architect: 1536
+  coder: 2048
+  tester: 2048
+  debugger: 1024
+
+pipeline:
+  max_repair_rounds: 2
+  max_tool_calls_per_round: 4
+
+cache:
+  enabled: true
+  dir: .cache           # relative to the repo root
