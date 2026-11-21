@@ -141,7 +141,7 @@ def test_ollama_payload_and_usage_parsing():
     tools = [{"type": "function", "function": {"name": "read_file"}}]
     reply = _call(_backend(handler), json_mode=True, tools=tools)
     assert seen["model"] == "m:7b" and seen["stream"] is False and seen["format"] == "json"
-    assert seen["options"] == {"temperature": 0.2, "num_predict": 99} and seen["tools"] == tools
+    assert seen["options"] == {"temperature": 0.2, "num_predict": 99, "num_ctx": 8192} and seen["tools"] == tools
     assert reply == ChatResult("{}", [], Usage(calls=1, prompt_tokens=12, completion_tokens=3))
 
 
