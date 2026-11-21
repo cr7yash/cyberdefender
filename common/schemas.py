@@ -1,0 +1,205 @@
+# Author: Yash Srivastava (90811621)
+# File: common/schemas.py — pydantic models for every JSON hand-off between agents
+"""Shared data shapes.
+
+Every MCP hand-off (orchestrator <-> agents <-> tool servers) is one of these models, serialised
+with ``model_dump()`` and read back with ``model_validate()``. Changing a field here changes both
+owners' code, so agree on it first (see AGENTS.md).
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import BaseModel, Field, computed_field
+
+
+class Usage(BaseModel):
+    """LLM usage for one call or a sum of calls.
+
+    Attributes:
+        calls: number of HTTP calls made to Ollama (retries and tool-loop steps included).
+        prompt_tokens: tokens the model read (Ollama ``prompt_eval_count``).
+        completion_tokens: tokens the model wrote (Ollama ``eval_count``).
+        cache_hits: calls answered from the local cache (these add 0 calls and 0 tokens).
+    """
+
+    calls: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cache_hits: int = 0
+
+    @computed_field
+    @property
+    def total_tokens(self) -> int:
+        """Return prompt plus completion tokens."""
+        return self.prompt_tokens + self.completion_tokens
+
+    def __add__(self, other: Usage) -> Usage:
+        """Return the field-by-field sum of two usages.
+
+        Args:
+            other: the usage to add.
+
+        Returns:
+            A new Usage; neither operand is changed.
+        """
+        return Usage(
+            calls=self.calls + other.calls,
+            prompt_tokens=self.prompt_tokens + other.prompt_tokens,
+            completion_tokens=self.completion_tokens + other.completion_tokens,
+            cache_hits=self.cache_hits + other.cache_hits,
+        )
+
+
+class AcceptanceCriterion(BaseModel):
+    """One testable acceptance criterion.
+
+    Attributes:
+        id: stable id such as ``FR6-AC2``; tests put it in their names.
+        text: what must be true, written so a test can check it.
+    """
+
+    id: str
+    text: str
+
+
+class Feature(BaseModel):
+    """One functional requirement of the app being generated.
+
+    Attributes:
+        id: requirement id such as ``FR6``.
+        name: short name, e.g. ``Password manager``.
+        description: what the feature does.
+        acceptance_criteria: the criteria tests check for this feature.
+    """
+
+    id: str
+    name: str
+    description: str = ""
+    acceptance_criteria: list[AcceptanceCriterion] = Field(default_factory=list)
+
+
+class Spec(BaseModel):
+    """Structured spec produced by the requirements agent.
+
+    Attributes:
+        app_name: name of the app, e.g. ``CyberDefender``.
+        summary: one-paragraph description.
+        features: functional requirements with acceptance criteria.
+        constraints: non-functional requirements (e.g. ``runs offline``).
+    """
+
+    app_name: str
+    summary: str = ""
+    features: list[Feature] = Field(default_factory=list)
+    constraints: list[str] = Field(default_factory=list)
+
+
+class ModulePlan(BaseModel):
+    """Plan for one source module, produced by the architect agent.
+
+    Attributes:
+        path: file path inside the generated project, e.g. ``cyberdefender/vault.py``.
+        purpose: one-line purpose.
+        functions: exact public signatures, e.g. ``def add(name: str, secret: str) -> None``.
+        features: ids of the features this module implements (used to slice the spec for the coder).
+        imports: paths of other planned modules this one imports (their signatures go to the coder).
+    """
+
+    path: str
+    purpose: str
+    functions: list[str] = Field(default_factory=list)
+    features: list[str] = Field(default_factory=list)
+    imports: list[str] = Field(default_factory=list)
+
+
+class ArchitecturePlan(BaseModel):
+    """File plan for the whole generated project.
+
+    Attributes:
+        modules: every module to generate.
+        entry_point: path of the CLI module, e.g. ``cyberdefender/cli.py``.
+    """
+
+    modules: list[ModulePlan]
+    entry_point: str
+
+
+class FileArtifact(BaseModel):
+    """One generated file.
+
+    Attributes:
+        path: path relative to the run folder.
+        content: full file text.
+    """
+
+    path: str
+    content: str
+
+
+class TestFailure(BaseModel):
+    """One failing or erroring test.
+
+    Attributes:
+        test: pytest node id, e.g. ``tests/test_vault.py::test_fr6_ac1_add``.
+        message: failure output, trimmed to save tokens.
+    """
+
+    __test__ = False  # stop pytest from collecting this class
+
+    test: str
+    message: str
+
+
+class TestReport(BaseModel):
+    """Result of one pytest run.
+
+    Attributes:
+        passed: number of passing tests.
+        failed: number of failing tests.
+        errors: number of tests that errored (e.g. import errors).
+        failures: details for failed and errored tests.
+    """
+
+    __test__ = False  # stop pytest from collecting this class
+
+    passed: int = 0
+    failed: int = 0
+    errors: int = 0
+    failures: list[TestFailure] = Field(default_factory=list)
+
+
+class TraceEvent(BaseModel):
+    """One MCP tool call, as recorded by common/mcp_client.py.
+
+    Attributes:
+        caller: who made the call (``orchestrator`` or an agent name).
+        server: MCP server called, e.g. ``workspace``.
+        tool: tool name, e.g. ``write_file``.
+        arg_bytes: size of the JSON arguments sent.
+        latency_ms: wall time of the call.
+        usage: LLM usage the call reported, if it was an agent call.
+        error: error message if the call failed.
+    """
+
+    caller: str
+    server: str
+    tool: str
+    arg_bytes: int = 0
+    latency_ms: float = 0.0
+    usage: Usage | None = None
+    error: str | None = None
+
+
+class AgentResult(BaseModel):
+    """What every agent tool returns.
+
+    Attributes:
+        result: the agent's output as JSON (e.g. a dumped Spec or FileArtifact).
+        usage: LLM usage of every call the agent made for this result.
+        trace: MCP calls the agent itself made to tool servers.
+    """
+
+    result: Any
+    usage: Usage = Field(default_factory=Usage)
+    trace: list[TraceEvent] = Field(default_factory=list)
