@@ -1,0 +1,2 @@
+# Known bad IPs (one per line)
+198.51.100.23

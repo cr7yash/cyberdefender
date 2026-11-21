@@ -1,0 +1,13 @@
+Nov 20 09:58:02 web01 CRON[1100]: (root) CMD (/usr/local/bin/backup.sh)
+Nov 20 09:59:10 web01 sshd[1150]: Failed password for alice from 192.0.2.10 port 50110 ssh2
+Nov 20 09:59:18 web01 sshd[1152]: Accepted password for alice from 192.0.2.10 port 50122 ssh2
+Nov 20 10:00:01 web01 sshd[1201]: Failed password for root from 203.0.113.45 port 52011 ssh2
+Nov 20 10:00:04 web01 sshd[1202]: Failed password for root from 203.0.113.45 port 52013 ssh2
+Nov 20 10:00:08 web01 sshd[1203]: Failed password for invalid user admin from 203.0.113.45 port 52017 ssh2
+Nov 20 10:00:12 web01 sshd[1204]: Failed password for root from 203.0.113.45 port 52021 ssh2
+Nov 20 10:00:15 web01 sshd[1205]: Failed password for invalid user oracle from 203.0.113.45 port 52026 ssh2
+Nov 20 10:00:19 web01 sshd[1206]: Failed password for root from 203.0.113.45 port 52030 ssh2
+Nov 20 10:02:30 web01 sshd[1210]: Connection closed by 192.0.2.44 port 40100 [preauth]
+Nov 20 10:05:41 web01 sshd[1230]: Accepted password for deploy from 198.51.100.23 port 61001 ssh2
+Nov 20 10:07:00 web01 sshd[1240]: Failed password for bob from 192.0.2.20 port 50300 ssh2
+Nov 20 10:09:12 web01 systemd[1]: Started Session 42 of user alice.
