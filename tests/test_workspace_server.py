@@ -72,3 +72,19 @@ def test_workspace_rejects_escape_and_missing_files_over_mcp(output_dir):
 
     asyncio.run(scenario())
     assert not (output_dir / "evil.py").exists()
+
+
+def test_list_and_zip_skip_symlinks(output_dir, tmp_path):
+    """Generated code can plant symlinks; list_files and zip_project must never follow them out."""
+    from servers import workspace_server as ws
+
+    run = run_dir("r3", create=True)
+    (run / "real.py").write_text("ok")
+    secret = tmp_path / "secret.txt"
+    secret.write_text("TOP SECRET")
+    os.symlink(secret, run / "leak.txt")
+    os.symlink(tmp_path, run / "leakdir")
+    assert ws.list_files("r3") == ["real.py"]
+    with zipfile.ZipFile(ws.zip_project("r3")) as zf:
+        assert zf.namelist() == ["r3/real.py"]
+        assert all(b"TOP SECRET" not in zf.read(n) for n in zf.namelist())

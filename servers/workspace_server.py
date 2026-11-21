@@ -21,7 +21,10 @@ _SKIP_PARTS = {"__pycache__", ".pytest_cache"}
 
 
 def _listing(run_id: str) -> list[str]:
-    """List the files of a run, skipping caches.
+    """List the regular files of a run, skipping caches and symlinks.
+
+    Generated code runs in the run folder and could plant a symlink to a file outside it, so
+    symlinks (and anything resolving outside the run) are never listed, read into a zip, or followed.
 
     Args:
         run_id: the run to list.
@@ -33,7 +36,8 @@ def _listing(run_id: str) -> list[str]:
     return sorted(
         p.relative_to(root).as_posix()
         for p in root.rglob("*")
-        if p.is_file() and not _SKIP_PARTS.intersection(p.relative_to(root).parts)
+        if not p.is_symlink() and p.is_file() and p.resolve().is_relative_to(root)
+        and not _SKIP_PARTS.intersection(p.relative_to(root).parts)
     )
 
 
