@@ -3,7 +3,10 @@
 """Tests for common/schemas.py."""
 from common.schemas import (
     AgentResult,
+    AppRun,
     ArchitecturePlan,
+    DebugResult,
+    FileArtifact,
     Spec,
     TestReport,
     TraceEvent,
@@ -45,10 +48,19 @@ def test_spec_and_plan_parse_llm_style_json():
     assert spec.features[0].acceptance_criteria[0].id == "FR7-AC1"
     plan = ArchitecturePlan.model_validate({
         "modules": [{"path": "cyberdefender/passwords.py", "purpose": "strength checks",
-                     "functions": ["def score(pw: str) -> int"], "features": ["FR7"]}],
+                     "functions": ["score(pw: str) -> int"], "features": ["FR7"]}],
         "entry_point": "cyberdefender/cli.py",
     })
-    assert plan.modules[0].imports == []
+    assert plan.modules[0].features == ["FR7"]
+
+
+def test_debug_result_and_app_run_parse_their_documented_shapes():
+    """The debugger and run_app results load from the JSON shapes in docs/agents.md."""
+    debug = DebugResult.model_validate(
+        {"changed_files": [{"path": "tests/test_vault.py", "content": "x"}], "tests_pass": True})
+    assert debug.changed_files == [FileArtifact(path="tests/test_vault.py", content="x")]
+    run = AppRun.model_validate({"exit_code": 0, "stdout": "2 alerts", "stderr": ""})
+    assert run.exit_code == 0 and run.stdout == "2 alerts"
 
 
 def test_agent_result_round_trips_through_json():

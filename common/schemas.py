@@ -2,9 +2,10 @@
 # File: common/schemas.py — pydantic models for every JSON hand-off between agents
 """Shared data shapes.
 
-Every MCP hand-off (orchestrator <-> agents <-> tool servers) is one of these models, serialised
-with ``model_dump()`` and read back with ``model_validate()``. Changing a field here changes both
-owners' code, so agree on it first (see AGENTS.md).
+Every MCP hand-off (orchestrator <-> agents <-> tool servers) is one of these models. Agent tools
+are annotated ``-> AgentResult`` so FastMCP publishes an output schema; receivers read
+``AgentResult.result`` back with the specific model's ``model_validate()``. Changing a field here
+changes both owners' code, so agree on it first (see AGENTS.md).
 """
 from __future__ import annotations
 
@@ -98,19 +99,20 @@ class Spec(BaseModel):
 class ModulePlan(BaseModel):
     """Plan for one source module, produced by the architect agent.
 
+    The coder for this module gets the spec features listed in ``features`` plus the signatures
+    of every module in the plan (signatures only, never code).
+
     Attributes:
         path: file path inside the generated project, e.g. ``cyberdefender/vault.py``.
         purpose: one-line purpose.
-        functions: exact public signatures, e.g. ``def add(name: str, secret: str) -> None``.
-        features: ids of the features this module implements (used to slice the spec for the coder).
-        imports: paths of other planned modules this one imports (their signatures go to the coder).
+        functions: exact public signatures without ``def``, e.g. ``add(name: str, secret: str) -> None``.
+        features: ids of the features this module implements, e.g. ``["FR6"]``.
     """
 
     path: str
     purpose: str
     functions: list[str] = Field(default_factory=list)
     features: list[str] = Field(default_factory=list)
-    imports: list[str] = Field(default_factory=list)
 
 
 class ArchitecturePlan(BaseModel):
@@ -169,12 +171,38 @@ class TestReport(BaseModel):
     failures: list[TestFailure] = Field(default_factory=list)
 
 
+class DebugResult(BaseModel):
+    """What the debugger agent returns after one repair round.
+
+    Attributes:
+        changed_files: every file the debugger rewrote (source or test).
+        tests_pass: whether the failing tests passed on the debugger's last re-run.
+    """
+
+    changed_files: list[FileArtifact] = Field(default_factory=list)
+    tests_pass: bool = False
+
+
+class AppRun(BaseModel):
+    """Result of running the generated CLI once (test_runner ``run_app``).
+
+    Attributes:
+        exit_code: process exit code (non-zero on error or timeout).
+        stdout: standard output, trimmed.
+        stderr: standard error, trimmed.
+    """
+
+    exit_code: int
+    stdout: str = ""
+    stderr: str = ""
+
+
 class TraceEvent(BaseModel):
     """One MCP tool call, as recorded by common/mcp_client.py.
 
     Attributes:
-        caller: who made the call (``orchestrator`` or an agent name).
-        server: MCP server called, e.g. ``workspace``.
+        caller: who made the call: ``orchestrator`` or a short agent name such as ``debugger``.
+        server: short name of the MCP server called, e.g. ``workspace``, ``test_runner``, ``coder``.
         tool: tool name, e.g. ``write_file``.
         arg_bytes: size of the JSON arguments sent.
         latency_ms: wall time of the call.
