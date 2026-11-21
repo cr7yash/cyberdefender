@@ -9,7 +9,10 @@ ollama:
 # Model per agent. Agents not listed use `default`.
 models:
   default: qwen2.5-coder:7b
-  debugger: llama3.1:8b # needs Ollama tool calling (set by the day-1 check)
+  # The debugger needs structured Ollama tool calls. Day-1 check (3 trials each):
+  #   llama3.1:8b 3/3; qwen2.5:7b 3/3 but re-reads the same file;
+  #   qwen2.5-coder:7b 0/3 (writes the call as JSON text, no `tool_calls`).
+  debugger: llama3.1:8b
 
 temperature: 0.2
 
