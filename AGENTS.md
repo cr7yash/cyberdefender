@@ -29,8 +29,11 @@ in `ISSUES.md` (file, what breaks, how to reproduce) and leave their file as it 
 - **Usage:** every Ollama HTTP call counts, including retries and each tool-loop step, and returns
   `Usage(calls, prompt_tokens, completion_tokens, cache_hits)`. Every agent tool returns
   `AgentResult(result, usage, trace)` so the orchestrator can add it up.
-- **MCP:** every MCP call goes through `common/mcp_client.py`, so it lands in the trace. Agents are
-  FastMCP servers over stdio. An agent calls only the tool servers PLAN.md §2 allows it.
+- **MCP:** every MCP call goes through `common/mcp_client.py`, so it lands in the trace. Servers use the
+  mcp 2.x SDK: `from mcp.server.mcpserver import MCPServer` (FastMCP's new name; the old import fails),
+  run over stdio with `server.run()`. An error the caller should see is raised as `ToolError(message)`
+  (`mcp.server.mcpserver.exceptions`); other exceptions reach the caller without their message.
+  An agent calls only the tool servers PLAN.md §2 allows it.
 - **Hand-offs:** agents exchange JSON shaped by `common/schemas.py`. Agent tools are annotated
   `-> AgentResult` so MCP publishes their output schema. Changing a schema changes both owners' code,
   so agree on it with the other person first.

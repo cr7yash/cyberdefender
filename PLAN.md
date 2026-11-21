@@ -28,7 +28,7 @@
 | Piece | Choice | Why |
 |---|---|---|
 | Language | Python 3.11+ | MCP SDK is mature; easy to run generated code with pytest |
-| MCP | Official `mcp` Python SDK (`FastMCP` servers, stdio clients) | Real MCP servers and clients, which the rubric asks for |
+| MCP | Official `mcp` Python SDK (`MCPServer` servers, formerly FastMCP, and stdio clients; mcp 2.x) | Real MCP servers and clients, which the rubric asks for |
 | LLM | **Ollama** + `qwen2.5-coder:7b` for code; a tool-calling model (`llama3.1:8b` or `qwen2.5:7b`) for the debugger's tool loop | Free and open source; the spec discourages paid models |
 | UI | Streamlit | A working UI fast; shows files, test output, usage, and the MCP trace |
 | Generated app tests | pytest | Executable test cases the UI can run |
@@ -161,7 +161,7 @@ minutes. The full CyberDefender run is shown from `output/sample_run/`.
 | Y1 | **Yash** | Repo skeleton, `schemas.py`, `llm_client.py` (Ollama + usage + tool calling), `usage.py`, config, tool-calling model check | none (do on day 1) |
 | P1 | **Praharsha** | `inputs/` CyberDefender description + requirements with AC IDs (section 3), `inputs/samples/`, `docs/agents.md` (roles, tools, collaboration pattern and why) | none |
 | Y2 | **Yash** | `common/mcp_client.py` + `common/trace.py` + `workspace_server.py` + `test_runner_server.py` + tests | Y1 |
-| P2 | **Praharsha** | `requirements_agent.py` + `architect_agent.py` (FastMCP servers, prompts, JSON validation) + tests | Y1 |
+| P2 | **Praharsha** | `requirements_agent.py` + `architect_agent.py` (MCPServer servers, prompts, JSON validation) + tests | Y1 |
 | Y3a | **Yash** | **Walking skeleton:** `orchestrator/pipeline.py` running end to end with stub agents, then with P2's real agents; **time one real Ollama run** | Y2, P2 |
 | P3 | **Praharsha** | `coder_agent.py` + `tester_agent.py` (start right after Y1) + `debugger_agent.py` tool loop (after Y2) + tests | Y1, Y2 |
 | Y3b | **Yash** | Full pipeline: repair loop with per-round pass rate, `run_app`, demo mode (FR subset), cache toggle, usage + trace aggregation, CLI | Y3a, P3 |
@@ -274,9 +274,10 @@ Read PLAN.md and AGENTS.md. Implement:
 4. servers/test_runner_server.py:
    - run_pytest(run_id, test_ids=None, timeout_s=60) runs pytest in output/<run_id> in a subprocess with a
      timeout (optionally only the given tests), and returns TestReport JSON (counts + up to 10 failure
-     messages, each trimmed to 800 chars to save tokens). Write a conftest.py into the run folder (or set
-     PYTHONPATH) so tests can import the generated modules.
-   - run_app(run_id, args: list[str], timeout_s=30) runs the generated CLI with those args (cwd = run
+     messages, each trimmed to 800 chars to save tokens). Write a pytest.ini into the run folder (pythonpath = .) so tests can import the generated modules
+     and pytest does not pick up the repo's own pytest.ini.
+   - run_app(run_id, entry_point, args: list[str], timeout_s=30) runs the generated CLI (the plan's
+     entry_point, as `python -m <module>`) with those args (cwd = run
      folder, no shell) and returns exit code, stdout and stderr (each trimmed).
 All servers are runnable with `python -m servers.<name>`. Write tests that start each server with the
 MCP client and call the tools. Commit the client, the trace, and each server with its tests separately.
@@ -345,7 +346,7 @@ agents.md separately.
 
 **P2: requirements and architect agents** (branch `feat/p2-planning-agents`, after Y1 is merged)
 ```
-Read PLAN.md, AGENTS.md, common/schemas.py and common/llm_client.py. Implement two FastMCP servers
+Read PLAN.md, AGENTS.md, common/schemas.py and common/llm_client.py. Implement two MCPServer servers (mcp 2.x; FastMCP was renamed)
 runnable with `python -m agents.<name>`:
 1. agents/requirements_agent.py: tool analyze(description, requirements, use_cache=True) -> AgentResult
    with a Spec (features, acceptance criteria with ids, constraints). Use json_mode, validate with
@@ -360,7 +361,7 @@ Commit: requirements agent, its tests, architect agent, its tests. Author header
 **P3: coder, tester and debugger agents** (branch `feat/p3-codegen-agents`; debugger after Y2 is merged)
 ```
 Read PLAN.md, AGENTS.md, common/schemas.py, common/mcp_client.py and agents/requirements_agent.py for
-the style. Implement FastMCP servers. Each agent that uses tools opens its own MCP client (common/mcp_client.py)
+the style. Implement MCPServer servers (mcp 2.x). Each agent that uses tools opens its own MCP client (common/mcp_client.py)
 to the tool servers PLAN.md section 2 allows, and returns its trace events in AgentResult.trace.
 1. agents/coder_agent.py: tool write_module(run_id, module_plan_json, spec_slice_json, interfaces_json,
    use_cache=True) -> AgentResult with a FileArtifact. The prompt includes only this module's plan, the
@@ -404,7 +405,7 @@ usage tab, trace tab, download. Author header: Praharsha Nelaturi (94725656).
 Read PLAN.md, README.md, docs/agents.md, docs/results.md and the code. Write docs/qa_prep.md: the
 questions a TA is likely to ask, each with a short answer and the file that proves it. Cover at least:
 what MCP is and what it gives us over plain function calls; stdio vs Streamable HTTP and why stdio;
-how a FastMCP tool's schema is exposed; how each agent is both server and client; why orchestrator–worker
+how an MCPServer tool's input/output schema is exposed; how each agent is both server and client; why orchestrator–worker
 and not peer-to-peer; how tokens and calls are counted (including retries, tool-loop steps, cache hits,
 missing prompt_eval_count); how the repair loop stops; how the debugger decides to fix code or test; why
 Ollama and which model; what is simulated in CyberDefender and why; limitations.
