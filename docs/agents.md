@@ -12,6 +12,11 @@ need tools are MCP clients too, of the tool servers they are allowed to use. All
 The JSON examples below show the shape of each hand-off. The exact field names are defined in
 `common/schemas.py`; if the two ever differ, `schemas.py` wins and this file gets updated.
 
+Agents and servers go by short names everywhere outside file names: `requirements`, `architect`,
+`coder`, `tester`, `debugger`, `workspace`, `test_runner`. These are the `config.yaml` keys, the
+`usage.json` rows and the trace's `caller`/`server` values. Files keep their suffix
+(`agents/coder_agent.py`, `servers/workspace_server.py`).
+
 ## Collaboration pattern: orchestrator–worker with tool-using workers
 
 This is a hub and spoke design. The orchestrator decides the order of work, passes structured JSON from
@@ -22,7 +27,8 @@ Why we chose it over agents calling each other directly:
 - **One place for control.** Order, retries, the repair-round limit and the FR subset (demo mode) live
   in the orchestrator. In a peer-to-peer mesh each agent would need to know who comes next and when to stop.
 - **Fewer tokens.** Each agent gets only the slice of context its step needs (for example the coder
-  sees one module's plan and the signatures of its imports, never other modules' code). Peers forwarding
+  sees one module's plan, that module's features, and the signatures of the other modules, never
+  their code). Peers forwarding
   messages tend to pass whole histories along.
 - **Easy to trace and debug.** Every hand-off goes through one client, so the MCP trace shows the whole
   run in order, and usage is summed in one place.
@@ -34,22 +40,22 @@ pipeline whose steps depend on each other's output, that is acceptable.
 
 ## Summary
 
-| Component | Kind | MCP tools it exposes | MCP tools it calls | LLM |
-|---|---|---|---|---|
-| requirements_agent | agent | `analyze` | none | yes (JSON mode) |
-| architect_agent | agent | `design` | none | yes (JSON mode) |
-| coder_agent | agent | `write_module` | `workspace_server.write_file` | yes |
-| tester_agent | agent | `write_tests` | `workspace_server.write_file` | yes |
-| debugger_agent | agent | `fix` | `workspace_server.read_file`, `workspace_server.write_file`, `test_runner_server.run_pytest` (chosen by the LLM) | yes (tool calling) |
-| workspace_server | tool server | `write_file`, `read_file`, `list_files`, `zip_project` | none | no |
-| test_runner_server | tool server | `run_pytest`, `run_app` | none | no |
+| Component (file) | Short name | Kind | MCP tools it exposes | MCP tools it calls | LLM |
+|---|---|---|---|---|---|
+| `agents/requirements_agent.py` | `requirements` | agent | `analyze` | none | yes (JSON mode) |
+| `agents/architect_agent.py` | `architect` | agent | `design` | none | yes (JSON mode) |
+| `agents/coder_agent.py` | `coder` | agent | `write_module` | `workspace.write_file` | yes |
+| `agents/tester_agent.py` | `tester` | agent | `write_tests` | `workspace.write_file` | yes |
+| `agents/debugger_agent.py` | `debugger` | agent | `fix` | `workspace.read_file`, `workspace.write_file`, `test_runner.run_pytest` (chosen by the LLM) | yes (tool calling) |
+| `servers/workspace_server.py` | `workspace` | tool server | `write_file`, `read_file`, `list_files`, `zip_project` | none | no |
+| `servers/test_runner_server.py` | `test_runner` | tool server | `run_pytest`, `run_app` | none | no |
 
 Every agent tool also takes `use_cache` (default `true`). With the cache on, a repeated input costs no
 LLM call and counts as a cache hit.
 
 ## Agents
 
-### requirements_agent
+### requirements (`agents/requirements_agent.py`)
 
 - **Role:** turns the free-text description and requirements into a structured spec.
 - **Exposes:** `analyze(description, requirements, use_cache=True) -> AgentResult`
@@ -58,13 +64,18 @@ LLM call and counts as a cache hit.
 - **Output (`result`, a `Spec`):**
   ```json
   {
-    "features": [{"id": "FR6", "title": "Password manager", "description": "..."}],
-    "acceptance_criteria": [{"id": "FR6-AC2", "feature_id": "FR6", "text": "The vault file contains no plaintext password."}],
+    "app_name": "CyberDefender",
+    "summary": "...",
+    "features": [
+      {"id": "FR6", "name": "Password manager", "description": "...",
+       "acceptance_criteria": [{"id": "FR6-AC2", "text": "The vault file contains no plaintext password."}]}
+    ],
     "constraints": ["Python 3.11+", "offline", "stdlib + scikit-learn + cryptography"]
   }
   ```
+  Acceptance criteria live inside their feature, so a feature and its tests always travel together.
 
-### architect_agent
+### architect (`agents/architect_agent.py`)
 
 - **Role:** splits the spec into at most 8 Python modules plus a CLI entry point, with exact signatures.
 - **Exposes:** `design(spec_json, use_cache=True) -> AgentResult`
@@ -75,38 +86,41 @@ LLM call and counts as a cache hit.
     "modules": [
       {"path": "cyberdefender/vault.py", "purpose": "Encrypted password vault (FR6)",
        "functions": ["add(vault_path: str, master: str, service: str, username: str, password: str) -> None",
-                     "get(vault_path: str, master: str, service: str) -> dict"]}
+                     "get(vault_path: str, master: str, service: str) -> dict"],
+       "features": ["FR6"]}
     ],
     "entry_point": "cyberdefender/cli.py"
   }
   ```
+  Signatures are written without `def`. `features` lists the FR ids the module implements; the
+  orchestrator uses it to give the coder and tester only those features.
 
-### coder_agent
+### coder (`agents/coder_agent.py`)
 
 - **Role:** writes one module's source code.
 - **Exposes:** `write_module(run_id, module_plan_json, spec_slice_json, interfaces_json, use_cache=True) -> AgentResult`
-- **Calls:** `workspace_server.write_file` to save the file it wrote.
-- **Input:** only this module's plan, the acceptance criteria for its features, and the signatures (not
-  code) of the modules it imports.
+- **Calls:** `workspace.write_file` to save the file it wrote.
+- **Input:** this module's plan, the spec features listed in its `features` (with their acceptance
+  criteria), and the signatures (not code) of every module in the plan.
 - **Output (`result`, a `FileArtifact`):** `{"path": "cyberdefender/vault.py", "content": "# Generated by AI Coder ..."}`.
   The file starts with `# Generated by AI Coder (Yash Srivastava, Praharsha Nelaturi)` and every function
   has a docstring.
 
-### tester_agent
+### tester (`agents/tester_agent.py`)
 
 - **Role:** writes pytest tests for one module from its interface and acceptance criteria.
 - **Exposes:** `write_tests(run_id, module_plan_json, acceptance_criteria_json, use_cache=True) -> AgentResult`
-- **Calls:** `workspace_server.write_file`.
+- **Calls:** `workspace.write_file`.
 - **Output (`result`, a `FileArtifact`):** `{"path": "tests/test_vault.py", "content": "..."}`. Tests use
   `tmp_path`, no network, and each test name holds its AC ID (`test_fr6_ac2_vault_has_no_plaintext`), so
   the UI can map tests back to requirements.
 
-### debugger_agent
+### debugger (`agents/debugger_agent.py`)
 
 - **Role:** repairs failing tests. It may fix the source file or the test file, whichever is wrong.
 - **Exposes:** `fix(run_id, failures_json, file_paths_json, use_cache=True) -> AgentResult`
-- **Calls (chosen by the LLM in a tool loop):** `workspace_server.read_file`, `workspace_server.write_file`,
-  `test_runner_server.run_pytest` (only the failing tests).
+- **Calls (chosen by the LLM in a tool loop):** `workspace.read_file`, `workspace.write_file`,
+  `test_runner.run_pytest` (only the failing tests).
 - **Limits:** at most 4 tool calls per round and 2 rounds per run (`config.yaml`); stops early when the
   failing tests pass. Every loop step's LLM call counts in usage.
 - **Input:** only the failing test output (trimmed) and the file names involved.
@@ -114,7 +128,7 @@ LLM call and counts as a cache hit.
 
 ## Tool servers
 
-### workspace_server
+### workspace (`servers/workspace_server.py`)
 
 - **Role:** the only way agents touch the generated project on disk. All paths are confined to
   `output/<run_id>/`; `..` and absolute paths are rejected.
@@ -122,7 +136,7 @@ LLM call and counts as a cache hit.
   `zip_project(run_id) -> zip path`.
 - **Called by:** coder, tester, debugger, and the orchestrator (`zip_project`).
 
-### test_runner_server
+### test_runner (`servers/test_runner_server.py`)
 
 - **Role:** runs the generated code.
 - **Exposes:**
@@ -138,10 +152,14 @@ LLM call and counts as a cache hit.
 {
   "result": { "...": "agent-specific, see above" },
   "usage": {"calls": 2, "prompt_tokens": 1830, "completion_tokens": 640, "cache_hits": 0},
-  "trace": [{"caller": "coder_agent", "server": "workspace_server", "tool": "write_file",
-             "arg_bytes": 4120, "latency_ms": 12, "usage": null}]
+  "trace": [{"caller": "coder", "server": "workspace", "tool": "write_file",
+             "arg_bytes": 4120, "latency_ms": 12, "usage": null, "error": null}]
 }
 ```
+
+Agent tools are annotated `-> AgentResult`, so FastMCP publishes an output schema for each tool
+(visible in MCP Inspector). The receiver reads `result` back with the matching model
+(`Spec`, `ArchitecturePlan`, `FileArtifact`, `DebugResult`).
 
 The orchestrator sums `usage` per agent and per run into `usage.json`, merges each `trace` into
 `trace.json`, and the UI shows both.
@@ -153,13 +171,13 @@ sequenceDiagram
     autonumber
     participant UI as Streamlit UI
     participant O as Orchestrator
-    participant R as requirements_agent
-    participant A as architect_agent
-    participant C as coder_agent
-    participant T as tester_agent
-    participant D as debugger_agent
-    participant W as workspace_server
-    participant X as test_runner_server
+    participant R as requirements
+    participant A as architect
+    participant C as coder
+    participant T as tester
+    participant D as debugger
+    participant W as workspace
+    participant X as test_runner
 
     UI->>O: description, requirements, use_cache, fr_subset
     O->>R: analyze(description, requirements)
