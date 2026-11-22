@@ -6,14 +6,17 @@ Nothing here imports Streamlit, so every function can be tested with plain pytes
 """
 from __future__ import annotations
 
+import ast
+import asyncio
 import re
 import threading
 import time
 from pathlib import Path
 
 from common.config import REPO_ROOT
-from common.schemas import RunResult
-from servers.paths import output_root
+from common.mcp_client import MCPClient
+from common.schemas import RunResult, TestReport
+from servers.paths import PathRejected, output_root, safe_path
 
 EXAMPLE_DESCRIPTION = REPO_ROOT / "inputs" / "cyberdefender_description.md"
 EXAMPLE_REQUIREMENTS = REPO_ROOT / "inputs" / "cyberdefender_requirements.md"
@@ -22,6 +25,7 @@ FULL_APP_COMMAND = "scan inputs/samples/auth.log"
 
 _FR_HEADING = re.compile(r"^#{1,6}\s*(FR\d+)\b", re.IGNORECASE | re.MULTILINE)
 _HTML_COMMENT = re.compile(r"<!--.*?-->\s*", re.DOTALL)
+_AC_IN_TEST = re.compile(r"^test_((?:n?fr)\d+)_ac(\d+)", re.IGNORECASE)
 
 
 def _read_input(path: Path) -> str:
@@ -208,3 +212,148 @@ class PipelineJob:
         except Exception as exc:  # shown on the page instead of killing the thread silently
             self.error = describe_error(exc)
             self.progress("error", self.error)
+
+
+def read_run_file(run_id: str, path: str) -> str:
+    """Read one file of a run (paths are kept inside the run folder).
+
+    Args:
+        run_id: the run folder name.
+        path: relative path, as listed in ``RunResult.files``.
+
+    Returns:
+        The file's text, or "" if it is missing.
+    """
+    try:
+        target = safe_path(run_id, path)
+    except PathRejected:
+        return ""
+    return target.read_text(encoding="utf-8", errors="replace") if target.is_file() else ""
+
+
+def split_files(result: RunResult) -> tuple[list[str], list[str]]:
+    """Split a run's Python files into source files and test files.
+
+    Args:
+        result: the run.
+
+    Returns:
+        (source paths, test paths), each sorted.
+    """
+    python = [f for f in result.files if f.endswith(".py")]
+    tests = sorted(f for f in python if f.startswith("tests/") or f.rsplit("/", 1)[-1].startswith("test_"))
+    return sorted(f for f in python if f not in tests), tests
+
+
+def _criteria_text(result: RunResult) -> dict[str, str]:
+    """Map every acceptance-criterion id of the run's spec to its text.
+
+    Args:
+        result: the run.
+
+    Returns:
+        e.g. ``{"FR6-AC2": "The vault file contains ..."}``.
+    """
+    if result.spec is None:
+        return {}
+    return {ac.id.upper(): ac.text for f in result.spec.features for ac in f.acceptance_criteria}
+
+
+def ac_coverage_rows(result: RunResult) -> list[dict[str, str]]:
+    """Build the "which test covers which acceptance criterion" table.
+
+    Test names carry their AC id (``test_fr6_ac2_...``). Criteria with no test get a row too, so gaps
+    are visible.
+
+    Args:
+        result: the run.
+
+    Returns:
+        Rows with ``AC``, ``test``, ``file``, ``status`` and ``criterion``.
+    """
+    criteria = _criteria_text(result)
+    failed = {f.test for f in result.test_report.failures}
+    rows, covered = [], set()
+    for path in split_files(result)[1]:
+        try:
+            tree = ast.parse(read_run_file(result.run_id, path))
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or not node.name.startswith("test"):
+                continue
+            match = _AC_IN_TEST.match(node.name)
+            ac = f"{match.group(1)}-AC{match.group(2)}".upper() if match else ""
+            covered.add(ac)
+            node_failed = any(f.startswith(f"{path}::") and f.endswith(f"::{node.name}") for f in failed)
+            rows.append({"AC": ac or "(none)", "test": node.name, "file": path,
+                         "status": "failed" if node_failed else ("passed" if result.test_rounds else "not run"),
+                         "criterion": criteria.get(ac, "")})
+    rows += [{"AC": ac, "test": "(no test)", "file": "", "status": "missing", "criterion": text}
+             for ac, text in criteria.items() if ac not in covered]
+    return sorted(rows, key=lambda r: (_ac_sort_key(r["AC"]), r["test"]))
+
+
+def _ac_sort_key(ac: str) -> tuple[int, int, str]:
+    """Sort AC ids numerically (FR2 before FR10).
+
+    Args:
+        ac: e.g. ``FR10-AC2``; anything else sorts last.
+
+    Returns:
+        A sort key.
+    """
+    match = re.match(r"FR(\d+)-AC(\d+)", ac)
+    return (int(match.group(1)), int(match.group(2)), "") if match else (10**6, 0, ac)
+
+
+def round_rows(result: RunResult) -> list[dict[str, object]]:
+    """Summarise each test run: the first one, then one per repair round.
+
+    Args:
+        result: the run.
+
+    Returns:
+        Rows with ``round``, ``passed``, ``failed``, ``errors`` and ``pass rate %``.
+    """
+    rows = []
+    for i, report in enumerate(result.test_rounds):
+        total = report.passed + report.failed + report.errors
+        rows.append({"round": "initial" if i == 0 else f"after repair {i}", "passed": report.passed,
+                     "failed": report.failed, "errors": report.errors,
+                     "pass rate %": round(100 * report.passed / total, 1) if total else 0.0})
+    return rows
+
+
+def _call_tool(server: str, tool: str, args: dict) -> object:
+    """Call one tool server from the UI over MCP (recorded with caller ``ui``).
+
+    Args:
+        server: short server name, e.g. ``test_runner``.
+        tool: tool name.
+        args: tool arguments.
+
+    Returns:
+        The tool's result data.
+    """
+    async def call() -> object:
+        """Start the server, call the tool, and stop the server.
+
+        Returns:
+            The tool's result data.
+        """
+        async with MCPClient([server], caller="ui") as mcp:
+            return await mcp.call(server, tool, args)
+    return asyncio.run(call())
+
+
+def rerun_tests(run_id: str) -> TestReport:
+    """Run a finished run's tests again through the test_runner MCP server.
+
+    Args:
+        run_id: the run folder name.
+
+    Returns:
+        The new TestReport.
+    """
+    return TestReport.model_validate(_call_tool("test_runner", "run_pytest", {"run_id": run_id}))

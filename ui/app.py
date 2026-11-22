@@ -9,8 +9,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # `streamlit run` puts only ui/ on the path
 
+import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 
+from common.schemas import RunResult  # noqa: E402
 from ui import helpers  # noqa: E402
 
 
@@ -21,6 +23,7 @@ def init_state() -> None:
     st.session_state.setdefault("result", None)
     st.session_state.setdefault("job", None)
     st.session_state.setdefault("run_error", "")
+    st.session_state.setdefault("reruns", {})  # run id -> TestReport from "Re-run tests"
 
 
 def load_example() -> None:
@@ -126,6 +129,95 @@ def run_section() -> None:
             st.error(job.error)
 
 
+def file_viewer(result: RunResult, paths: list[str], key: str) -> None:
+    """Show a file list and the chosen file with syntax highlighting.
+
+    Args:
+        result: the run.
+        paths: files to offer.
+        key: widget key (unique per tab).
+    """
+    if not paths:
+        st.info("No files.")
+        return
+    tree, view = st.columns([1, 3])
+    chosen = tree.radio("Files", paths, key=key)
+    view.code(helpers.read_run_file(result.run_id, chosen), language="python", line_numbers=True)
+
+
+def code_tab(result: RunResult) -> None:
+    """Show the generated source files and the architect's plan.
+
+    Args:
+        result: the run.
+    """
+    sources, _ = helpers.split_files(result)
+    if result.plan is not None:
+        st.caption(f"{len(result.plan.modules)} modules planned; entry point `{result.plan.entry_point}`")
+    file_viewer(result, sources, "code_file")
+
+
+def tests_tab(result: RunResult) -> None:
+    """Show the generated test files and which test covers which acceptance criterion.
+
+    Args:
+        result: the run.
+    """
+    rows = helpers.ac_coverage_rows(result)
+    if rows:
+        missing = sum(r["status"] == "missing" for r in rows)
+        st.markdown(f"**Acceptance criteria coverage** ({missing} criteria without a test)")
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    file_viewer(result, helpers.split_files(result)[1], "test_file")
+
+
+def results_tab(result: RunResult) -> None:
+    """Show test counts, the pass rate per repair round, failures, and a Re-run tests button.
+
+    Args:
+        result: the run.
+    """
+    report = result.test_report
+    a, b, c = st.columns(3)
+    a.metric("Passed", report.passed)
+    b.metric("Failed", report.failed)
+    c.metric("Errors", report.errors)
+    rounds = helpers.round_rows(result)
+    if rounds:
+        st.markdown("**Pass rate per repair round**")
+        frame = pd.DataFrame(rounds)
+        st.dataframe(frame, hide_index=True, width="stretch")
+        st.bar_chart(frame, x="round", y="pass rate %")
+    for failure in report.failures:
+        with st.expander(f"❌ {failure.test}"):
+            st.code(failure.message)
+    if st.button("Re-run tests", help="Runs pytest again through the test_runner MCP server"):
+        with st.spinner("Running pytest…"):
+            st.session_state.reruns[result.run_id] = helpers.rerun_tests(result.run_id)
+    rerun = st.session_state.reruns.get(result.run_id)
+    if rerun is not None:
+        st.success(f"Re-run: {rerun.passed} passed, {rerun.failed} failed, {rerun.errors} errors")
+
+
+def results_section() -> None:
+    """Show the tabs for the current run's results."""
+    result: RunResult | None = st.session_state.result
+    if result is None:
+        return
+    st.subheader(f"Run {result.run_id}")
+    if result.fr_subset:
+        st.caption("Demo mode: " + ", ".join(result.fr_subset))
+    for error in result.errors:
+        st.warning(error)
+    code, tests, test_results = st.tabs(["Code", "Tests", "Test Results"])
+    with code:
+        code_tab(result)
+    with tests:
+        tests_tab(result)
+    with test_results:
+        results_tab(result)
+
+
 def main() -> None:
     """Draw the page."""
     st.set_page_config(page_title="AI Coder", layout="wide")
@@ -136,6 +228,7 @@ def main() -> None:
     sidebar()
     inputs()
     run_section()
+    results_section()
 
 
 main()
