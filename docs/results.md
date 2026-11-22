@@ -164,6 +164,25 @@ nothing, for three reasons:
   `test_rules.py`'s 8, and 2 of `test_log_parser.py`'s 6. **Fixed:** at most 3 failures per test
   file, so every failing file is repaired, with a shorter debugger prompt.
 
+### Warm-cache replay, for the live demo (2026-11-22)
+Same input with the cache on: one run fills the cache, the next replays it. Every stage still runs as
+an MCP call, and the tests and the app run for real; only the LLM answers come from the cache.
+
+| Run | Wall time | LLM calls | Tokens | Cache hits | Tests per round (passed / failed / errors) |
+|---|---|---|---|---|---|
+| Cold, cache on (fills it) | 1,043 s | 23 | 76,063 | 4 | 3/20/0 → 1/13/1 → 0/14/1 |
+| Warm, before the fix | 194 s | 4 (debugger) | 18,757 | 24 | 3/20/0 → 1/13/1 → 0/14/1 |
+| Warm, after the fix | **10 s** | **0** | **0** | 31 | 3/20/0 → 1/22/0 → 1/22/0 |
+
+Before the fix, the debugger missed the cache: its prompt holds the failure messages, which contained
+pytest's numbered temp folder (`pytest-4`, then `pytest-9`) and object addresses (`at 0x10b521d10`).
+The test runner now writes `<tmp>/` and drops addresses, so the same failure gives the same prompt.
+(The last row's rounds differ from the first two because the debugger cache was refilled once with
+the new prompts; the replay then matched that run exactly.)
+
+Also seen in both cache-on runs: **the debugger made things worse**, from 3 passing tests to 0 or 1.
+Its edits to `alert_engine.py` broke tests that had passed.
+
 ## 3. Full pipeline timing
 To do once P2 and P3 are merged: one cache-off CyberDefender run and one demo-mode run, with time
 and tokens per stage from `result.json` (`stage_seconds`, `usage_by_agent`).
