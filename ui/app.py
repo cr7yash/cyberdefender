@@ -3,6 +3,7 @@
 """AI Coder UI. Run with ``streamlit run ui/app.py`` from the repo root."""
 from __future__ import annotations
 
+import shlex
 import sys
 from pathlib import Path
 
@@ -18,6 +19,8 @@ def init_state() -> None:
     st.session_state.setdefault("description", "")
     st.session_state.setdefault("requirements", "")
     st.session_state.setdefault("result", None)
+    st.session_state.setdefault("job", None)
+    st.session_state.setdefault("run_error", "")
 
 
 def load_example() -> None:
@@ -57,6 +60,72 @@ def inputs() -> None:
                     help="Markdown with '## FR<n>' sections enables demo mode.")
 
 
+def app_args() -> list[str] | None:
+    """Work out the CLI arguments for the app run after the tests.
+
+    Returns:
+        The typed command split like a shell would, else the suggested command for the FR subset.
+    """
+    command = st.session_state.app_command.strip() or helpers.default_app_command(st.session_state.fr_subset)
+    return shlex.split(command) if command else None
+
+
+def start_run() -> None:
+    """Start the pipeline in the background (Generate button callback)."""
+    st.session_state.run_error = ""
+    if not st.session_state.description.strip() or not st.session_state.requirements.strip():
+        st.session_state.run_error = "Enter a software description and requirements first."
+        return
+    st.session_state.result = None
+    st.session_state.job = helpers.PipelineJob(
+        st.session_state.description, st.session_state.requirements, st.session_state.fr_subset,
+        st.session_state.use_cache, app_args()).start()
+
+
+def show_events(job: helpers.PipelineJob) -> None:
+    """Show the job's progress messages in a status box.
+
+    Args:
+        job: the running or finished job.
+    """
+    events = job.snapshot()
+    if job.running:
+        label, state = f"Running… {events[-1][1] if events else 'start'}", "running"
+    elif job.error or (job.result and job.result.errors):
+        label, state = "Finished with errors", "error"
+    else:
+        label, state = "Finished", "complete"
+    with st.status(label, state=state, expanded=job.running):
+        for seconds, stage, message in events:
+            st.markdown(f"`{seconds:7.1f}s` **{stage}** {message}")
+
+
+@st.fragment(run_every=1.0)
+def live_progress() -> None:
+    """Redraw the progress every second while the job runs, then reload the page with its result."""
+    job = st.session_state.job
+    show_events(job)
+    if not job.running:
+        st.session_state.result = job.result
+        st.rerun(scope="app")
+
+
+def run_section() -> None:
+    """Show the Generate button and the progress of the current run."""
+    job = st.session_state.job
+    st.button("Generate", type="primary", on_click=start_run, disabled=bool(job and job.running))
+    if st.session_state.run_error:
+        st.error(st.session_state.run_error)
+    if job is None:
+        return
+    if job.running:
+        live_progress()
+    else:
+        show_events(job)
+        if job.error:
+            st.error(job.error)
+
+
 def main() -> None:
     """Draw the page."""
     st.set_page_config(page_title="AI Coder", layout="wide")
@@ -66,6 +135,7 @@ def main() -> None:
                "all over MCP, with LLM usage tracked per agent.")
     sidebar()
     inputs()
+    run_section()
 
 
 main()
