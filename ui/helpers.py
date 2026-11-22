@@ -446,3 +446,22 @@ def call_graph_rows(result: RunResult) -> list[dict[str, object]]:
     for event in result.trace:
         counts[(event.caller, event.server)] = counts.get((event.caller, event.server), 0) + 1
     return [{"caller": c, "server": s, "calls": n} for (c, s), n in sorted(counts.items())]
+
+
+def run_downloads(result: RunResult) -> list[tuple[str, str, bytes]]:
+    """Collect the files a run offers for download.
+
+    Args:
+        result: the run.
+
+    Returns:
+        (label, file name, bytes) for the project zip and the run's JSON reports that exist.
+    """
+    files = []
+    if result.zip_path and Path(result.zip_path).is_file():
+        files.append(("Project zip (code + tests)", Path(result.zip_path).name, Path(result.zip_path).read_bytes()))
+    for name in ("usage.json", "trace.json", "result.json"):
+        path = run_folder(result.run_id) / name
+        if path.is_file():
+            files.append((name, f"{result.run_id}-{name}", path.read_bytes()))
+    return files

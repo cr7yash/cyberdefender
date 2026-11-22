@@ -285,6 +285,20 @@ def trace_tab(result: RunResult) -> None:
     st.dataframe(frame, hide_index=True, width="stretch")
 
 
+def download_tab(result: RunResult) -> None:
+    """Offer the generated project as a zip, plus the run's usage, trace and result reports.
+
+    Args:
+        result: the run.
+    """
+    downloads = helpers.run_downloads(result)
+    if not downloads:
+        st.info("Nothing to download for this run.")
+    for label, name, data in downloads:
+        mime = "application/zip" if name.endswith(".zip") else "application/json"
+        st.download_button(f"Download {label}", data, file_name=name, mime=mime, key=f"dl_{name}")
+
+
 def results_section() -> None:
     """Show the tabs for the current run's results."""
     result: RunResult | None = st.session_state.result
@@ -295,8 +309,8 @@ def results_section() -> None:
         st.caption("Demo mode: " + ", ".join(result.fr_subset))
     for error in result.errors:
         st.warning(error)
-    code, tests, test_results, app, usage, trace = st.tabs(
-        ["Code", "Tests", "Test Results", "Run App", "LLM Usage", "Agent Trace"])
+    code, tests, test_results, app, usage, trace, download = st.tabs(
+        ["Code", "Tests", "Test Results", "Run App", "LLM Usage", "Agent Trace", "Download"])
     with code:
         code_tab(result)
     with tests:
@@ -309,6 +323,8 @@ def results_section() -> None:
         usage_tab(result)
     with trace:
         trace_tab(result)
+    with download:
+        download_tab(result)
 
 
 def main() -> None:
