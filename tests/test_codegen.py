@@ -14,6 +14,7 @@ from agents.codegen import (
     signature_name,
     strip_fences,
     syntax_problem,
+    undefined_names,
 )
 
 SOURCE = '''import os
@@ -108,3 +109,25 @@ def test_cut_off_reply_is_retried_then_saved_in_a_runnable_form(fake_llm):
     code, usage = generate_python("sys", "write tests", "tester", lambda code: [])
     assert usage.calls == 2 and syntax_problem(code) == "" and "def test_fr1_ac1_a" in code
     assert "the file was cut off" in fake.requests[1]["messages"][-1]["content"]
+
+
+def test_undefined_names_catches_missing_imports_only():
+    """Yash's case (Set, Path used without imports) is caught; correct code with many binding forms is not."""
+    broken = "def load(path: str) -> Set[str]:\n    return set(Path(path).read_text().split())\n"
+    assert undefined_names(broken) == ["Path", "Set"]
+    fine = ("from pathlib import Path\nimport os.path, json as j\n\n\nclass A:\n"
+            "    def f(self, *a, k=1, **kw):\n        try:\n            pass\n        except ValueError as e:\n"
+            "            print(e, a, k, kw, Path, os, j, __name__, [y for y in range(3)], (z := 1), z)\n")
+    assert undefined_names(fine) == []
+    assert undefined_names("from os import *\nprint(anything)\n") == []  # cannot tell, so no complaint
+
+
+def test_future_annotations_make_annotation_only_names_harmless():
+    """The import goes after the module docstring, once, and annotation-only names no longer break import."""
+    done = finish_file('"""Doc."""\nimport os\n\n\ndef f() -> Set[str]:\n    return set()\n', "pkg/a.py", "a")
+    lines = done.splitlines()
+    assert lines[2] == '"""Doc."""' and lines[3] == "from __future__ import annotations"
+    assert finish_file(done, "pkg/a.py", "a").count("from __future__ import annotations") == 1
+    scope = {}
+    exec(compile(done, "a.py", "exec"), scope)
+    assert scope["f"]() == set()

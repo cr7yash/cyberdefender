@@ -116,3 +116,15 @@ def test_invalid_criteria_json_is_reported(tmp_path, monkeypatch):
     """Criteria that are not a JSON list of {id, text} give a readable tool error."""
     with pytest.raises(MCPToolError, match="tester: invalid arguments"):
         _run_tool(tmp_path, monkeypatch, [GOOD], criteria_json='[{"id": "FR1-AC1"}]')
+
+
+def test_tests_without_import_pytest_are_rejected():
+    """Using pytest.raises without `import pytest` is reported as an undefined name."""
+    problems = _test_checks(MODULE, CRITERIA)(GOOD.replace("import pytest\n", ""))
+    assert any("undefined names ['pytest']" in p for p in problems)
+
+
+def test_prompt_asks_for_one_short_test_per_criterion():
+    """The system prompt limits the tester to one short test per criterion (long files got cut off)."""
+    from agents.tester_agent import SYSTEM
+    assert "exactly one short test" in SYSTEM and "no long fixtures" in SYSTEM

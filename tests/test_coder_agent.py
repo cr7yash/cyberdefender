@@ -107,3 +107,12 @@ def test_path_outside_the_run_is_rejected(tmp_path, monkeypatch):
     evil = MODULE.model_copy(update={"path": "../evil.py"})
     with pytest.raises(MCPToolError, match="could not save ../evil.py"):
         _run_tool(tmp_path, monkeypatch, [GOOD], module=evil)
+
+
+def test_undefined_names_are_retried(tmp_path, monkeypatch, output_dir):
+    """A module that uses Path without importing it is sent back once with the names."""
+    no_import = "def add(a, b):\n    return Path(a)\n"
+    data = _run_tool(tmp_path, monkeypatch, [no_import, GOOD])
+    assert data["usage"]["calls"] == 2
+    saved = (output_dir / "run1" / "demo" / "calc.py").read_text()
+    assert "return a + b" in saved and "from __future__ import annotations" in saved
