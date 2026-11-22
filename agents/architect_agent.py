@@ -3,16 +3,18 @@
 """Architect agent (``python -m agents.architect_agent``, stdio MCP server).
 
 Tool ``design(spec_json, use_cache)`` returns an ``AgentResult`` with an ``ArchitecturePlan``: at most
-8 Python modules, each with a purpose, exact public signatures (without ``def``) and the FR ids it
+12 Python modules, each with a purpose, exact public signatures (without ``def``) and the FR ids it
 implements, plus the CLI entry point, which is itself one of the modules so the coder writes it and
 ``run_app`` can run it as ``python -m <package>.cli``.
 
-One LLM call in JSON mode. The reply is checked with pydantic and with plan rules (module count,
-paths, every feature covered, entry point present with ``main``); a broken plan is retried once with
-the list of problems. The agent calls no tool servers (pure reasoning).
+One LLM call in JSON mode. The prompt names the real package (``cyberdefender/``). The reply is
+cleaned, its entry point is repaired in code (see :func:`repair_entry_point`), and it is checked with
+plan rules (module count, paths, every feature covered); a plan that still breaks a rule is retried
+once with the list of problems. The agent calls no tool servers (pure reasoning).
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
@@ -20,23 +22,50 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import ValidationError
 
 from agents.llm_json import ReplyInvalid, ask_json
-from common.schemas import AgentResult, ArchitecturePlan, Spec, Usage
+from common.schemas import AgentResult, ArchitecturePlan, ModulePlan, Spec, Usage
 
 AGENT = "architect"
-MAX_MODULES = 8
+MAX_MODULES = 12  # 11 CyberDefender FRs plus a CLI; 8 made the real model drop FR9-FR11
 server = MCPServer(AGENT, instructions="Plan the Python modules and signatures for a spec.", log_level="WARNING")
 
-SYSTEM = (
-    "You are a software architect. Plan a small Python 3.11 package for the spec. Reply with JSON only: "
-    '{"modules": [{"path": "pkg/name.py", "purpose": str, "functions": [str], "features": ["FR1"]}], '
-    '"entry_point": "pkg/cli.py"}. Rules: at most 8 modules, all in one package folder named after the app '
-    "in snake_case; no test files. functions: exact public signatures with type hints and no 'def', e.g. "
-    '"add(vault_path: str, master: str) -> None"; classes as "ClassName(field: type, ...)". '
-    "features: the FR ids the module implements; every FR belongs to at least one module. "
-    "The entry point is also listed in modules, implements the CLI with argparse and has "
-    '"main(argv: list[str] | None = None) -> int". Use only the standard library, scikit-learn, numpy '
-    "and cryptography. Name functions so each acceptance criterion can be tested directly."
+# <pkg> is replaced with the real package name. A neutral "<module>" placeholder keeps the model from
+# copying an example file name (with "pkg/name.py" the real model named its modules exactly that).
+SYSTEM_TEMPLATE = (
+    "You are a software architect. Plan a small Python 3.11 package named <pkg> for the spec. Reply with "
+    'JSON only: {"modules": [{"path": "<pkg>/<module>.py", "purpose": str, "functions": [str], '
+    '"features": ["FR1"]}], "entry_point": "<pkg>/cli.py"}. Rules: at most 12 modules, group closely '
+    "related features, every path inside <pkg>/ with a descriptive module name; no test files. functions: exact public signatures with type "
+    "hints and no 'def', e.g. \"add(vault_path: str, master: str) -> None\"; classes as "
+    '"ClassName(field: type, ...)". features: the FR ids the module implements; every FR belongs to at '
+    "least one module. The entry point <pkg>/cli.py is also listed in modules, implements the CLI with "
+    'argparse and has "main(argv: list[str] | None = None) -> int". Use only the standard library, '
+    "scikit-learn, numpy and cryptography. Name functions so each acceptance criterion can be tested directly."
 )
+
+
+def package_name(spec: Spec) -> str:
+    """Turn the app name into the generated package's name.
+
+    Args:
+        spec: the spec (its ``app_name``).
+
+    Returns:
+        A snake_case identifier, e.g. ``cyberdefender``; ``app`` if the name has no usable characters.
+    """
+    name = re.sub(r"\W+", "_", spec.app_name.strip().lower()).strip("_")
+    return name if name and not name[0].isdigit() else "app"
+
+
+def system_prompt(pkg: str) -> str:
+    """Fill the package name into the system prompt.
+
+    Args:
+        pkg: package name from :func:`package_name`.
+
+    Returns:
+        The system prompt.
+    """
+    return SYSTEM_TEMPLATE.replace("<pkg>", pkg)
 
 
 def _spec_prompt(spec: Spec) -> str:
@@ -125,6 +154,35 @@ def plan_problems(plan: ArchitecturePlan, spec: Spec) -> list[str]:
     return problems
 
 
+MAIN_SIGNATURE = "main(argv: list[str] | None = None) -> int"
+
+
+def repair_entry_point(plan: ArchitecturePlan, pkg: str) -> None:
+    """Make the entry point a planned module with ``main``, fixing it in code instead of retrying.
+
+    The real model often names an entry point it did not plan, or forgets the CLI module. In order:
+    the module that has a ``main(`` signature becomes the entry point (``cli.py`` preferred); else an
+    existing ``<pkg>/cli.py`` gets ``main``; else a ``<pkg>/cli.py`` module with ``main`` is added.
+
+    Args:
+        plan: the cleaned plan (changed in place).
+        pkg: the package name, e.g. ``cyberdefender``.
+    """
+    with_main = [m for m in plan.modules if any(f.startswith("main(") for f in m.functions)]
+    if with_main:
+        chosen = next((m for m in with_main if m.path == plan.entry_point), None) \
+            or next((m for m in with_main if m.path.endswith("/cli.py")), with_main[0])
+        plan.entry_point = chosen.path
+        return
+    cli_path = f"{pkg}/cli.py"
+    cli = next((m for m in plan.modules if m.path == cli_path), None)
+    if cli is None:
+        cli = ModulePlan(path=cli_path, purpose="argparse CLI", functions=[], features=[])
+        plan.modules.append(cli)
+    cli.functions.append(MAIN_SIGNATURE)
+    plan.entry_point = cli_path
+
+
 def _check_plan(spec: Spec) -> Any:
     """Build the validator for one design reply.
 
@@ -146,12 +204,15 @@ def _check_plan(spec: Spec) -> Any:
         Raises:
             ReplyInvalid: listing every rule the plan breaks.
         """
+        if isinstance(data, dict):
+            data.setdefault("entry_point", "")  # repaired below, so a missing one is not an error
         plan = ArchitecturePlan.model_validate(data)
         plan.entry_point = _clean_path(plan.entry_point)
         for module in plan.modules:
             module.path = _clean_path(module.path)
             module.functions = [s for s in (_clean_signature(f) for f in module.functions) if s]
             module.features = [f.strip().upper() for f in module.features]
+        repair_entry_point(plan, package_name(spec))
         problems = plan_problems(plan, spec)
         if problems:
             raise ReplyInvalid("; ".join(problems))
@@ -174,7 +235,7 @@ def build_plan(spec: Spec, use_cache: bool = True) -> tuple[ArchitecturePlan, Us
     """
     if not spec.features:
         raise ToolError("architect: the spec has no features to plan")
-    return ask_json(SYSTEM, _spec_prompt(spec), AGENT, _check_plan(spec), use_cache)
+    return ask_json(system_prompt(package_name(spec)), _spec_prompt(spec), AGENT, _check_plan(spec), use_cache)
 
 
 @server.tool()
