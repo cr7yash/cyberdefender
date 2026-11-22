@@ -143,7 +143,10 @@ LLM call and counts as a cache hit.
   - `run_pytest(run_id, test_ids=None, timeout_s=60) -> TestReport`:
     `{"passed": 18, "failed": 2, "errors": 0, "failures": [{"test": "tests/test_vault.py::test_fr6_ac3_wrong_master", "message": "..."}]}`
     (at most 10 failures, each trimmed to 800 characters).
-  - `run_app(run_id, args, timeout_s=30) -> {"exit_code": 0, "stdout": "...", "stderr": "..."}`
+  - `run_app(run_id, entry_point, args, timeout_s=30) -> {"exit_code": 0, "stdout": "...", "stderr": "..."}`:
+    runs `python -m <entry_point as module>` from the run folder (`cyberdefender/cli.py` runs
+    `python -m cyberdefender.cli`). The orchestrator passes `ArchitecturePlan.entry_point`, so the
+    architect must include the entry point module in `modules` for the coder to write it.
 - **Called by:** debugger (`run_pytest` on failing tests) and the orchestrator (full `run_pytest`, `run_app`).
 
 ## Usage and trace on every result
@@ -157,8 +160,9 @@ LLM call and counts as a cache hit.
 }
 ```
 
-Agent tools are annotated `-> AgentResult`, so FastMCP publishes an output schema for each tool
-(visible in MCP Inspector). The receiver reads `result` back with the matching model
+Agent tools are annotated `-> AgentResult`, so MCPServer (mcp 2.x; formerly FastMCP) publishes an
+output schema for each tool (visible in MCP Inspector). Errors the orchestrator should see are raised
+as `ToolError("message")`, which reaches the caller with its message. The receiver reads `result` back with the matching model
 (`Spec`, `ArchitecturePlan`, `FileArtifact`, `DebugResult`).
 
 The orchestrator sums `usage` per agent and per run into `usage.json`, merges each `trace` into
@@ -204,7 +208,7 @@ sequenceDiagram
         O->>X: run_pytest(run_id)
         X-->>O: TestReport (pass rate for this round)
     end
-    O->>X: run_app(["scan", "inputs/samples/auth.log"])
+    O->>X: run_app("cyberdefender/cli.py", ["scan", "inputs/samples/auth.log"])
     X-->>O: exit code, stdout, stderr
     O->>W: zip_project(run_id)
     W-->>O: zip path
