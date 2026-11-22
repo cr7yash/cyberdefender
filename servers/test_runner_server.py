@@ -82,6 +82,10 @@ def _node_id(root: Path, classname: str, name: str) -> str:
 
 
 _FRAME_HEADER = re.compile(r"^(\S.*?):\d+: in \S+$")
+# Parts of a failure text that change on every run: pytest's numbered temp folder
+# (/var/folders/.../pytest-of-<user>/pytest-49/) and object addresses (<... object at 0x10b521d10>).
+_PYTEST_TMP = re.compile(r"[^\s'\"(]*/pytest-of-[^/\s]+/pytest-\d+/")
+_ADDRESS = re.compile(r" at 0x[0-9a-fA-F]+")
 
 
 def _clean_traceback(text: str, root: Path) -> str:
@@ -96,9 +100,12 @@ def _clean_traceback(text: str, root: Path) -> str:
         root: run folder (its absolute path is replaced by nothing, so paths read ``pkg/mod.py``).
 
     Returns:
-        The text without library frames, with a note saying how many were hidden.
+        The text without library frames, with a note saying how many were hidden. pytest's temp
+        folder reads ``<tmp>/`` and object addresses are dropped, so the same failure gives the same
+        text on every run (and the debugger's cached answer can be reused).
     """
     text = text.replace(f"{root.resolve()}/", "").replace(f"{root}/", "")
+    text = _ADDRESS.sub("", _PYTEST_TMP.sub("<tmp>/", text))
     kept: list[str] = []
     hidden = 0
     skipping = False

@@ -107,6 +107,20 @@ def test_collection_errors_keep_only_run_frames_and_relative_paths():
     assert "demo/bad.py:1: in <module>" in name and "NameError" in name and "hidden" not in name
 
 
+def test_failure_messages_are_the_same_on_every_run():
+    """pytest's numbered temp folder and object addresses change per run; they are replaced so the
+    debugger's prompt (and so its cache key) is the same when the same failure comes back."""
+    flaky = ("def test_tmp(tmp_path):\n    assert (tmp_path / 'x.txt').exists()\n\n"
+             "def test_obj(capsys):\n    assert capsys is None\n")
+    _project(tests=flaky)
+    first = [f.message for f in tr.run_pytest("r1").failures]
+    second = [f.message for f in tr.run_pytest("r1").failures]
+    assert first == second
+    text = "\n".join(first)
+    assert "pytest-of-" not in text and " at 0x" not in text
+    assert "PosixPath('<tmp>/test_tmp0')" in text
+
+
 def test_no_tests_and_timeout_are_single_errors():
     """No collected tests and a hung test each give one error with a clear message."""
     _project(tests="", run_id="empty")
