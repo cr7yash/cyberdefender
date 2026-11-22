@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # `streamlit ru
 import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 
-from common.schemas import RunResult  # noqa: E402
+from common.schemas import AppRun, RunResult  # noqa: E402
 from ui import helpers  # noqa: E402
 
 
@@ -24,6 +24,7 @@ def init_state() -> None:
     st.session_state.setdefault("job", None)
     st.session_state.setdefault("run_error", "")
     st.session_state.setdefault("reruns", {})  # run id -> TestReport from "Re-run tests"
+    st.session_state.setdefault("app_runs", {})  # run id -> (command, AppRun) from "Run app"
 
 
 def load_example() -> None:
@@ -199,6 +200,45 @@ def results_tab(result: RunResult) -> None:
         st.success(f"Re-run: {rerun.passed} passed, {rerun.failed} failed, {rerun.errors} errors")
 
 
+def show_app_run(run: AppRun, command: str) -> None:
+    """Show one run of the generated app.
+
+    Args:
+        run: exit code and output.
+        command: the arguments it was run with.
+    """
+    (st.success if run.exit_code == 0 else st.error)(f"`{command}` exited with code {run.exit_code}")
+    st.code(run.stdout or "(no output)", language="text")
+    if run.stderr:
+        st.code(run.stderr, language="text")
+
+
+def run_app_tab(result: RunResult) -> None:
+    """Run the generated CLI with a command the user types, through the test_runner MCP server.
+
+    Args:
+        result: the run.
+    """
+    if result.plan is None:
+        st.info("No plan, so there is no app to run.")
+        return
+    st.caption(f"Runs `python -m {result.plan.entry_point.removesuffix('.py').replace('/', '.')} <command>` "
+               "in the run folder (sample files are in inputs/samples/).")
+    if result.app_run is not None:
+        st.markdown("**Run during the pipeline**")
+        show_app_run(result.app_run, " ".join(result.app_args))
+    default = " ".join(result.app_args) or helpers.default_app_command(result.fr_subset)
+    command = st.text_input("Command", value=default, key=f"app_cmd_{result.run_id}")
+    if st.button("Run app"):
+        with st.spinner("Running the app…"):
+            st.session_state.app_runs[result.run_id] = (command, helpers.run_app(
+                result.run_id, result.plan.entry_point, shlex.split(command)))
+    if result.run_id in st.session_state.app_runs:
+        st.markdown("**Your run**")
+        command, run = st.session_state.app_runs[result.run_id]
+        show_app_run(run, command)
+
+
 def results_section() -> None:
     """Show the tabs for the current run's results."""
     result: RunResult | None = st.session_state.result
@@ -209,13 +249,15 @@ def results_section() -> None:
         st.caption("Demo mode: " + ", ".join(result.fr_subset))
     for error in result.errors:
         st.warning(error)
-    code, tests, test_results = st.tabs(["Code", "Tests", "Test Results"])
+    code, tests, test_results, app = st.tabs(["Code", "Tests", "Test Results", "Run App"])
     with code:
         code_tab(result)
     with tests:
         tests_tab(result)
     with test_results:
         results_tab(result)
+    with app:
+        run_app_tab(result)
 
 
 def main() -> None:

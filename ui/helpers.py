@@ -15,7 +15,7 @@ from pathlib import Path
 
 from common.config import REPO_ROOT
 from common.mcp_client import MCPClient
-from common.schemas import RunResult, TestReport
+from common.schemas import AppRun, RunResult, TestReport
 from servers.paths import PathRejected, output_root, safe_path
 
 EXAMPLE_DESCRIPTION = REPO_ROOT / "inputs" / "cyberdefender_description.md"
@@ -357,3 +357,18 @@ def rerun_tests(run_id: str) -> TestReport:
         The new TestReport.
     """
     return TestReport.model_validate(_call_tool("test_runner", "run_pytest", {"run_id": run_id}))
+
+
+def run_app(run_id: str, entry_point: str, args: list[str]) -> AppRun:
+    """Run a finished run's generated CLI once through the test_runner MCP server.
+
+    Args:
+        run_id: the run folder name.
+        entry_point: the plan's CLI module, e.g. ``cyberdefender/cli.py``.
+        args: command-line arguments.
+
+    Returns:
+        Exit code, stdout and stderr.
+    """
+    return AppRun.model_validate(_call_tool("test_runner", "run_app",
+                                            {"run_id": run_id, "entry_point": entry_point, "args": args}))
