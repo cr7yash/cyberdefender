@@ -87,6 +87,19 @@ def test_import_error_counts_as_error_with_module_node_id():
     assert broken and "missing" in broken[0].message
 
 
+def test_collection_errors_keep_only_run_frames_and_relative_paths():
+    """Library frames (pytest, importlib) are hidden; the run's frames, the E lines and short paths stay."""
+    root = _project(extra={"demo/bad.py": "def f() -> Set[str]:\n    return set()\n",
+                           "tests/test_syntax.py": "x = 'unterminated\n",
+                           "tests/test_name.py": "from demo.bad import f\n\ndef test_f():\n    assert f()\n"})
+    by_test = {f.test: f.message for f in tr.run_pytest("r1").failures}
+    syntax, name = by_test["tests/test_syntax.py"], by_test["tests/test_name.py"]
+    assert syntax.startswith("(") and "library frames hidden" in syntax
+    assert "SyntaxError" in syntax and 'File "tests/test_syntax.py"' in syntax
+    assert "site-packages" not in syntax and "importlib" not in syntax and str(root) not in syntax
+    assert "demo/bad.py:1: in <module>" in name and "NameError" in name and "hidden" not in name
+
+
 def test_no_tests_and_timeout_are_single_errors():
     """No collected tests and a hung test each give one error with a clear message."""
     _project(tests="", run_id="empty")
