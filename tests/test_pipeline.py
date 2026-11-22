@@ -14,6 +14,7 @@ from orchestrator.pipeline import (
     _failure_groups,
     _plan_and_build,
     _repair,
+    _worse,
     _Run,
     main,
     new_run_id,
@@ -82,7 +83,8 @@ def test_full_run_with_one_repair_round(tmp_path, monkeypatch, output_dir):
     # agents' own workspace writes are merged into the run trace, attributed to them
     writes = [e.caller for e in result.trace if e.tool == "write_file"]
     assert writes == ["coder", "tester", "coder", "tester", "debugger"]
-    assert result.calls_by_server["test_runner"] == 2 and result.calls_by_server["debugger"] == 1
+    # initial run, the check after the debugger's change (kept: more tests pass), the round's re-run
+    assert result.calls_by_server["test_runner"] == 3 and result.calls_by_server["debugger"] == 1
 
     assert stages[0] == "start" and stages[-1] == "done"
     assert {"requirements", "architect", "coder", "tester", "tests", "debugger", "package"} <= set(stages)
@@ -130,6 +132,10 @@ class _RecordingMCP:
                   "fix": {"changed_files": [], "tests_pass": True}}
         if tool in canned:
             return {"result": canned[tool], "usage": {"calls": 1}}
+        if tool == "read_file":
+            return {"path": args["path"], "content": ""}
+        if tool == "write_file":
+            return f"wrote {args['path']}"
         return self.test_reports.pop(0) if len(self.test_reports) > 1 else self.test_reports[0]
 
 
@@ -194,6 +200,34 @@ def test_debugger_gets_only_one_files_failures_and_the_two_files_involved():
                                                                  ["tests/test_calc.py", "demo/calc.py"]]
     assert [[f["message"] for f in json.loads(a["failures_json"])] for a in fixes] == [["boom a"], ["boom b"]]
     assert len(run.result.test_rounds) == 2  # one repair round, then everything passed
+
+
+def test_a_debugger_change_that_breaks_passing_tests_is_undone(tmp_path, monkeypatch, output_dir):
+    """Real runs saw the debugger turn 3 passing tests into 0. Its change is written back to the old
+    file when fewer tests pass afterwards, so a repair round can never make the result worse."""
+    two_tests = {"path": "tests/test_greet.py", "content": (
+        "from demo.greet import greet\n\ndef test_fr2_ac1_greet():\n    assert greet('Ann') == 'Hi Ann'\n\n"
+        "def test_fr2_ac1_greet_returns_text():\n    assert isinstance(greet('Ann'), str)\n")}
+    breaks_it = {"text": {"changed_files": [{"path": "demo/greet.py", "content": "def greet(name):\n    return None\n"}],
+                          "tests_pass": False}}
+    _script(tmp_path, monkeypatch, tester=[{"text": TEST_CALC}, {"text": two_tests}], debugger=[breaks_it])
+    messages = []
+    result = run_pipeline("A demo app", REQS, on_progress=lambda s, m: messages.append(m), run_id="run7",
+                          servers=STUBS, max_repair_rounds=1)
+    assert [(r.passed, r.failed) for r in result.test_rounds] == [(2, 1), (2, 1)]
+    assert (output_dir / "run7" / "demo" / "greet.py").read_text() == GREET["content"]
+    assert any(m.startswith("undid demo/greet.py: passing tests fell from 2 to 1") for m in messages)
+    writes = [(e.caller, e.server) for e in result.trace if e.tool == "write_file"][-2:]
+    assert writes == [("debugger", "workspace"), ("orchestrator", "workspace")]
+
+
+def test_worse_means_fewer_passing_or_more_errors_at_the_same_pass_count():
+    """A change is undone if fewer tests pass, or as many pass but more files fail to import."""
+    before = TestReport(passed=3, failed=20, errors=0)
+    assert _worse(TestReport(passed=1, failed=22), before)
+    assert _worse(TestReport(passed=3, failed=19, errors=1), before)
+    assert not _worse(TestReport(passed=3, failed=20), before)
+    assert not _worse(TestReport(passed=4, failed=10, errors=9), before)  # more passing wins
 
 
 def test_debugger_also_gets_the_module_where_the_traceback_ends():
