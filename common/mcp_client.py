@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from contextlib import AsyncExitStack
@@ -27,6 +28,7 @@ from typing import Any
 
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters
+from mcp.server.mcpserver.exceptions import ToolError
 
 from common.config import REPO_ROOT
 from common.schemas import TraceEvent, Usage
@@ -46,8 +48,63 @@ SERVER_MODULES: dict[str, str] = {
 ENV_PREFIX = "AI_CODER_"
 
 
+USAGE_MARK = " [usage "
+_USAGE_SUFFIX = re.compile(r" \[usage (\{[^{}]*\})\]$")
+
+
 class MCPToolError(RuntimeError):
-    """Raised when an MCP tool call returns an error result."""
+    """Raised when an MCP tool call returns an error result.
+
+    Attributes:
+        usage: LLM usage the failed agent reported with :func:`agent_error` (None if it sent none).
+    """
+
+    def __init__(self, message: str, usage: Usage | None = None):
+        """Keep the message and any usage the agent reported.
+
+        Args:
+            message: ``server.tool: <error text>``.
+            usage: usage of the LLM calls the agent made before failing.
+        """
+        super().__init__(message)
+        self.usage = usage
+
+
+def agent_error(message: str, usage: Usage) -> ToolError:
+    """Build the ToolError an agent raises when it gives up, carrying the usage it already spent.
+
+    MCP errors are plain text, so the usage rides at the end of the message as
+    `` [usage {...}]``; :meth:`MCPClient.call` strips it off and counts it. Raise the result:
+    ``raise agent_error("coder: no valid code", usage)``.
+
+    Args:
+        message: what went wrong (shown to the caller).
+        usage: usage of every LLM call made so far, retries included.
+
+    Returns:
+        The ToolError to raise.
+    """
+    fields = usage.model_dump(include={"calls", "prompt_tokens", "completion_tokens", "cache_hits"})
+    return ToolError(f"{message}{USAGE_MARK}{json.dumps(fields, separators=(',', ':'))}]")
+
+
+def _split_usage(message: str) -> tuple[str, Usage | None]:
+    """Separate an :func:`agent_error` usage suffix from an error message.
+
+    Args:
+        message: the tool's error text.
+
+    Returns:
+        (message without the suffix, the usage or None).
+    """
+    match = _USAGE_SUFFIX.search(message)
+    if not match:
+        return message, None
+    try:
+        usage = Usage.model_validate_json(match.group(1))
+    except ValueError:
+        return message, None
+    return message[:match.start()], usage
 
 
 def _server_env() -> dict[str, str]:
@@ -152,9 +209,10 @@ class MCPClient:
         event = TraceEvent(caller=self.caller, server=server, tool=tool, arg_bytes=arg_bytes, latency_ms=latency_ms)
         if result.is_error:
             message = "".join(getattr(block, "text", "") for block in result.content) or "tool error"
-            event.error = message
+            message, usage = _split_usage(message)
+            event.error, event.usage = message, usage
             self.trace.add(event)
-            raise MCPToolError(f"{server}.{tool}: {message}")
+            raise MCPToolError(f"{server}.{tool}: {message}", usage)
         data = _unwrap(result)
         if isinstance(data, dict) and isinstance(data.get("usage"), dict):
             event.usage = Usage.model_validate(data["usage"])

@@ -186,6 +186,8 @@ class _Run:
         try:
             data = await mcp.call(stage, tool, {**args, "use_cache": self.use_cache})
         except MCPToolError as exc:
+            if exc.usage is not None:  # calls the agent made before giving up still count
+                self.usage.add(stage, exc.usage)
             self.result.errors.append(f"{stage}: {exc}")
             self.progress(stage, f"failed: {exc}")
             return None
