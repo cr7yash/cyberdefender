@@ -160,8 +160,9 @@ LLM call and counts as a cache hit.
 }
 ```
 
-Agent tools are annotated `-> AgentResult`, so FastMCP publishes an output schema for each tool
-(visible in MCP Inspector). The receiver reads `result` back with the matching model
+Agent tools are annotated `-> AgentResult`, so MCPServer (mcp 2.x; formerly FastMCP) publishes an
+output schema for each tool (visible in MCP Inspector). Errors the orchestrator should see are raised
+as `ToolError("message")`, which reaches the caller with its message. The receiver reads `result` back with the matching model
 (`Spec`, `ArchitecturePlan`, `FileArtifact`, `DebugResult`).
 
 The orchestrator sums `usage` per agent and per run into `usage.json`, merges each `trace` into
