@@ -13,6 +13,7 @@ the list of problems. The agent calls no tool servers (pure reasoning).
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
@@ -26,17 +27,44 @@ AGENT = "architect"
 MAX_MODULES = 8
 server = MCPServer(AGENT, instructions="Plan the Python modules and signatures for a spec.", log_level="WARNING")
 
-SYSTEM = (
-    "You are a software architect. Plan a small Python 3.11 package for the spec. Reply with JSON only: "
-    '{"modules": [{"path": "pkg/name.py", "purpose": str, "functions": [str], "features": ["FR1"]}], '
-    '"entry_point": "pkg/cli.py"}. Rules: at most 8 modules, all in one package folder named after the app '
-    "in snake_case; no test files. functions: exact public signatures with type hints and no 'def', e.g. "
-    '"add(vault_path: str, master: str) -> None"; classes as "ClassName(field: type, ...)". '
-    "features: the FR ids the module implements; every FR belongs to at least one module. "
-    "The entry point is also listed in modules, implements the CLI with argparse and has "
-    '"main(argv: list[str] | None = None) -> int". Use only the standard library, scikit-learn, numpy '
-    "and cryptography. Name functions so each acceptance criterion can be tested directly."
+# <pkg> is replaced with the real package name. A neutral "<module>" placeholder keeps the model from
+# copying an example file name (with "pkg/name.py" the real model named its modules exactly that).
+SYSTEM_TEMPLATE = (
+    "You are a software architect. Plan a small Python 3.11 package named <pkg> for the spec. Reply with "
+    'JSON only: {"modules": [{"path": "<pkg>/<module>.py", "purpose": str, "functions": [str], '
+    '"features": ["FR1"]}], "entry_point": "<pkg>/cli.py"}. Rules: at most 8 modules, every path inside '
+    "<pkg>/ with a descriptive module name; no test files. functions: exact public signatures with type "
+    "hints and no 'def', e.g. \"add(vault_path: str, master: str) -> None\"; classes as "
+    '"ClassName(field: type, ...)". features: the FR ids the module implements; every FR belongs to at '
+    "least one module. The entry point <pkg>/cli.py is also listed in modules, implements the CLI with "
+    'argparse and has "main(argv: list[str] | None = None) -> int". Use only the standard library, '
+    "scikit-learn, numpy and cryptography. Name functions so each acceptance criterion can be tested directly."
 )
+
+
+def package_name(spec: Spec) -> str:
+    """Turn the app name into the generated package's name.
+
+    Args:
+        spec: the spec (its ``app_name``).
+
+    Returns:
+        A snake_case identifier, e.g. ``cyberdefender``; ``app`` if the name has no usable characters.
+    """
+    name = re.sub(r"\W+", "_", spec.app_name.strip().lower()).strip("_")
+    return name if name and not name[0].isdigit() else "app"
+
+
+def system_prompt(pkg: str) -> str:
+    """Fill the package name into the system prompt.
+
+    Args:
+        pkg: package name from :func:`package_name`.
+
+    Returns:
+        The system prompt.
+    """
+    return SYSTEM_TEMPLATE.replace("<pkg>", pkg)
 
 
 def _spec_prompt(spec: Spec) -> str:
@@ -174,7 +202,7 @@ def build_plan(spec: Spec, use_cache: bool = True) -> tuple[ArchitecturePlan, Us
     """
     if not spec.features:
         raise ToolError("architect: the spec has no features to plan")
-    return ask_json(SYSTEM, _spec_prompt(spec), AGENT, _check_plan(spec), use_cache)
+    return ask_json(system_prompt(package_name(spec)), _spec_prompt(spec), AGENT, _check_plan(spec), use_cache)
 
 
 @server.tool()
