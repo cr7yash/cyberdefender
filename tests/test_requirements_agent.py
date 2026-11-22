@@ -145,3 +145,21 @@ def test_analyze_tool_over_mcp(tmp_path, monkeypatch):
     assert [f.id for f in spec.features] == ["FR1", "FR2"]
     assert data["usage"]["calls"] == 3
     assert data["trace"] == []
+
+
+def test_criterion_ids_are_upper_cased(fake_llm):
+    """A reply with lowercase ids (fr1-ac1) is accepted and stored as FR1-AC1."""
+    lower = {**FR1, "acceptance_criteria": [{**ac, "id": ac["id"].lower()} for ac in FR1["acceptance_criteria"]]}
+    fake_llm({"requirements": [{"text": OVERVIEW}, {"text": lower}, {"text": FR2}]})
+    spec, usage = build_spec("A demo app.", REQS)
+    assert [ac.id for ac in spec.features[0].acceptance_criteria] == ["FR1-AC1", "FR1-AC2"]
+    assert usage.calls == 3
+
+
+def test_repeated_criterion_id_is_retried(fake_llm):
+    """A reply that uses FR1-AC1 twice is sent back once with the reason."""
+    twice = {**FR1, "acceptance_criteria": FR1["acceptance_criteria"] + [FR1["acceptance_criteria"][0]]}
+    fake = fake_llm({"requirements": [{"text": OVERVIEW}, {"text": twice}, {"text": FR1}, {"text": FR2}]})
+    spec, usage = build_spec("A demo app.", REQS)
+    assert usage.calls == 4 and len(spec.features[0].acceptance_criteria) == 2
+    assert "['FR1-AC1'] appear more than once" in _user_messages(fake)[2]
