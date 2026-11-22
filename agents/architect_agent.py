@@ -7,9 +7,10 @@ Tool ``design(spec_json, use_cache)`` returns an ``AgentResult`` with an ``Archi
 implements, plus the CLI entry point, which is itself one of the modules so the coder writes it and
 ``run_app`` can run it as ``python -m <package>.cli``.
 
-One LLM call in JSON mode. The reply is checked with pydantic and with plan rules (module count,
-paths, every feature covered, entry point present with ``main``); a broken plan is retried once with
-the list of problems. The agent calls no tool servers (pure reasoning).
+One LLM call in JSON mode. The prompt names the real package (``cyberdefender/``). The reply is
+cleaned, its entry point is repaired in code (see :func:`repair_entry_point`), and it is checked with
+plan rules (module count, paths, every feature covered); a plan that still breaks a rule is retried
+once with the list of problems. The agent calls no tool servers (pure reasoning).
 """
 from __future__ import annotations
 
