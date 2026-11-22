@@ -143,16 +143,23 @@ def _check_feature(fr_id: str, section: str) -> Any:
             data: parsed JSON from the model.
 
         Returns:
-            The Feature, with its id forced to the section's id.
+            The Feature, with its id forced to the section's id and criterion ids upper-cased
+            (``fr6-ac1`` -> ``FR6-AC1``), so test names built from them stay consistent.
 
         Raises:
-            ReplyInvalid: if criteria are missing or the ids do not match the section.
+            ReplyInvalid: if criteria are missing or repeated, or the ids do not match the section.
         """
         feature = Feature.model_validate(data)
         feature.id = fr_id
-        got = {ac.id.upper() for ac in feature.acceptance_criteria}
+        for ac in feature.acceptance_criteria:
+            ac.id = ac.id.strip().upper()
+        ids = [ac.id for ac in feature.acceptance_criteria]
+        got = set(ids)
         if not feature.acceptance_criteria:
             raise ReplyInvalid("acceptance_criteria is empty")
+        repeated = sorted(i for i in got if ids.count(i) > 1)
+        if repeated:
+            raise ReplyInvalid(f"criterion ids {repeated} appear more than once")
         missing = sorted(expected - got)
         if missing:
             raise ReplyInvalid(f"missing acceptance criteria {missing}")
