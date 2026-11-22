@@ -303,7 +303,7 @@ Author header: Yash Srivastava (90811621).
 ```
 Read PLAN.md, AGENTS.md and orchestrator/pipeline.py. Extend run_pipeline:
 - Repair loop: up to max_repair_rounds, call debugger_agent.fix with only the failing tests and the files
-  involved. Record the pass rate after each round in test_report.rounds.
+  involved. Record the report after each round in RunResult.test_rounds (index 0 = before repairs).
 - After testing, call test_runner_server.run_app with a sample command (e.g. scan inputs/samples/auth.log,
   copied into the run folder) and return its output as app_run.
 - fr_subset: pass only those FRs to the requirements agent (demo mode).
@@ -391,7 +391,7 @@ Read PLAN.md, AGENTS.md and orchestrator/pipeline.py. Build ui/app.py with Strea
   (st.status). Run the async pipeline so a Streamlit rerun cannot kill it, and keep the RunResult in
   st.session_state so clicking other widgets does not wipe the results.
 - Results tabs: Code (file tree + syntax-highlighted viewer), Tests (test files, plus a table of which
-  test covers which AC id), Test Results (pass/fail counts, pass rate per repair round, failures, a
+  test covers which AC id), Test Results (pass/fail counts, pass rate per repair round from RunResult.test_rounds, failures, a
   "Re-run tests" button calling test_runner), Run App (a command box with a sample filled in, calling
   run_app and showing stdout), LLM Usage (table per agent: calls, prompt tokens, completion tokens, cache
   hits, plus totals, a bar chart, and MCP tool calls per server), Agent Trace (every MCP call in order:
