@@ -415,3 +415,34 @@ def server_rows(result: RunResult) -> list[dict[str, object]]:
     """
     return [{"server": s, "MCP calls": n}
             for s, n in sorted(result.calls_by_server.items(), key=lambda item: (-item[1], item[0]))]
+
+
+def trace_rows(result: RunResult) -> list[dict[str, object]]:
+    """Build the agent trace table: every MCP call in the order it finished.
+
+    Args:
+        result: the run.
+
+    Returns:
+        Rows with ``#``, ``caller``, ``call`` (``server.tool``), ``arg bytes``, ``latency ms``,
+        ``LLM calls``, ``tokens`` and ``error``.
+    """
+    return [{"#": i, "caller": e.caller, "call": f"{e.server}.{e.tool}", "arg bytes": e.arg_bytes,
+             "latency ms": e.latency_ms, "LLM calls": e.usage.calls if e.usage else None,
+             "tokens": e.usage.total_tokens if e.usage else None, "error": e.error or ""}
+            for i, e in enumerate(result.trace, start=1)]
+
+
+def call_graph_rows(result: RunResult) -> list[dict[str, object]]:
+    """Count MCP calls per caller and server (who talks to whom).
+
+    Args:
+        result: the run.
+
+    Returns:
+        Rows with ``caller``, ``server`` and ``calls``.
+    """
+    counts: dict[tuple[str, str], int] = {}
+    for event in result.trace:
+        counts[(event.caller, event.server)] = counts.get((event.caller, event.server), 0) + 1
+    return [{"caller": c, "server": s, "calls": n} for (c, s), n in sorted(counts.items())]

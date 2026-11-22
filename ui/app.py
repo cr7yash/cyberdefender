@@ -266,6 +266,25 @@ def usage_tab(result: RunResult) -> None:
         st.bar_chart(pd.DataFrame(servers), x="server", y="MCP calls", horizontal=True)
 
 
+def trace_tab(result: RunResult) -> None:
+    """Show every MCP call of the run in order, with a filter by caller.
+
+    Args:
+        result: the run.
+    """
+    rows = helpers.trace_rows(result)
+    if not rows:
+        st.info("No MCP calls recorded.")
+        return
+    st.caption("The orchestrator calls the agents; the coder, tester and debugger call the workspace and "
+               "test_runner servers themselves. Each agent sends its own calls back with its result.")
+    st.dataframe(pd.DataFrame(helpers.call_graph_rows(result)), hide_index=True)
+    callers = sorted({r["caller"] for r in rows})
+    shown = st.multiselect("Callers", callers, default=callers, key=f"trace_callers_{result.run_id}")
+    frame = pd.DataFrame([r for r in rows if r["caller"] in shown])
+    st.dataframe(frame, hide_index=True, width="stretch")
+
+
 def results_section() -> None:
     """Show the tabs for the current run's results."""
     result: RunResult | None = st.session_state.result
@@ -276,7 +295,8 @@ def results_section() -> None:
         st.caption("Demo mode: " + ", ".join(result.fr_subset))
     for error in result.errors:
         st.warning(error)
-    code, tests, test_results, app, usage = st.tabs(["Code", "Tests", "Test Results", "Run App", "LLM Usage"])
+    code, tests, test_results, app, usage, trace = st.tabs(
+        ["Code", "Tests", "Test Results", "Run App", "LLM Usage", "Agent Trace"])
     with code:
         code_tab(result)
     with tests:
@@ -287,6 +307,8 @@ def results_section() -> None:
         run_app_tab(result)
     with usage:
         usage_tab(result)
+    with trace:
+        trace_tab(result)
 
 
 def main() -> None:
