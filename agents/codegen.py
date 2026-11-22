@@ -164,6 +164,29 @@ def finish_file(code: str, path: str, purpose: str) -> str:
     return add_missing_docstrings(f"{HEADER}\n# File: {path} — {purpose}\n{body}")
 
 
+def salvage_prefix(code: str) -> str:
+    """Keep the longest start of a cut-off file that still parses.
+
+    A reply that hits the token cap stops mid-statement. Dropping top-level blocks from the end until
+    ``ast.parse`` succeeds keeps every finished function, so a test file with 6 of 8 tests still runs
+    instead of failing to import.
+
+    Args:
+        code: Python source that does not parse.
+
+    Returns:
+        The parsing prefix that still defines at least one function or class, or "" if there is none.
+    """
+    lines = code.splitlines(keepends=True)
+    starts = [i for i, line in enumerate(lines)
+              if line[:1] not in ("", " ", "\t", "\n", "#", ")", "]", "}") and i > 0]
+    for cut in reversed(starts):
+        prefix = "".join(lines[:cut]).rstrip() + "\n"
+        if not syntax_problem(prefix) and defined_names(prefix):
+            return prefix
+    return ""
+
+
 def generate_python(system: str, user: str, agent: str, check: Callable[[str], list[str]],
                     use_cache: bool = True, retries: int = 1) -> tuple[str, Usage]:
     """Ask the LLM for one Python file and retry once if it has problems.
@@ -177,8 +200,9 @@ def generate_python(system: str, user: str, agent: str, check: Callable[[str], l
         retries: extra attempts after the first one.
 
     Returns:
-        (code of the last attempt, usage of every call). The code may still have problems after the
-        retry; it is returned anyway so the tests and the debugger can work on it.
+        (code of the last attempt, usage of every call). A cut-off reply keeps its finished part (see
+        :func:`salvage_prefix`). The code may still have problems after the retry; it is returned
+        anyway so the tests and the debugger can work on it.
 
     Raises:
         ToolError: if the LLM cannot be reached or returns no code at all.
@@ -193,8 +217,15 @@ def generate_python(system: str, user: str, agent: str, check: Callable[[str], l
             raise ToolError(f"{agent}: {exc}") from exc
         usage = usage + reply.usage
         code = strip_fences(reply.text)
+        problems = []
         problem = syntax_problem(code)
-        problems = [problem] if problem else check(code)
+        if problem and (kept := salvage_prefix(code)):
+            code = kept  # cut off at the token cap: keep the finished part, and ask for a shorter file
+            problems.append(f"the file was cut off ({problem}); write it shorter so it fits")
+        elif problem:
+            problems.append(problem)
+        if not syntax_problem(code):
+            problems += check(code)
         if not problems:
             break
         message = (f"{user}\n\nYour previous file was rejected: {'; '.join(problems)[:400]}\n"
