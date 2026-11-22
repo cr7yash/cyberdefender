@@ -6,9 +6,10 @@
 
 1. ``requirements.analyze``  -> Spec (demo mode sends only the chosen FR sections)
 2. ``architect.design``      -> ArchitecturePlan
-3. per module: ``coder.write_module`` and ``tester.write_tests`` (the agents save files themselves
-   through the workspace server). Each coder gets only its module's features plus every module's
-   signatures; each tester gets only its module's acceptance criteria.
+3. per module, CLI last: ``coder.write_module`` and ``tester.write_tests`` (the agents save files
+   themselves through the workspace server). Each coder gets only its module's features plus the
+   signatures of the modules before it (so imports cannot form a cycle); each tester gets only its
+   module's acceptance criteria.
 4. ``test_runner.run_pytest``
 5. repair loop, at most ``pipeline.max_repair_rounds``: one ``debugger.fix`` per failing test file,
    given only that file's failures and the files involved (the test, its module, and the run module
@@ -283,8 +284,11 @@ async def _plan_and_build(run: _Run, mcp: MCPClient, description: str, requireme
     plan = run.result.plan = ArchitecturePlan.model_validate(plan_data)
     run.progress("architect", f"{len(plan.modules)} modules planned, entry point {plan.entry_point}")
 
-    interfaces = json.dumps([{"path": m.path, "functions": m.functions} for m in plan.modules])
+    # Build in the architect's order with the CLI last, and show each coder only the modules before it,
+    # so a module can import only lower ones: no circular imports (the first real run had two cycles).
+    plan.modules.sort(key=lambda m: m.path == plan.entry_point)
     for i, module in enumerate(plan.modules, start=1):
+        interfaces = json.dumps([{"path": m.path, "functions": m.functions} for m in plan.modules[:i - 1]])
         features = _features_for(spec, module.features)
         criteria = [ac for f in features for ac in f["acceptance_criteria"]]
         module_json = module.model_dump_json()

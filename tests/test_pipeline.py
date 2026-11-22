@@ -133,17 +133,49 @@ class _RecordingMCP:
         return self.test_reports.pop(0) if len(self.test_reports) > 1 else self.test_reports[0]
 
 
-def test_each_coder_and_tester_gets_only_its_slice_and_every_signature():
-    """Per-module context (token-efficiency rule): own features/criteria only, all signatures."""
+def test_each_coder_and_tester_gets_only_its_slice_and_earlier_signatures():
+    """Per-module context: own features/criteria only, and only the signatures of earlier modules."""
     mcp = _RecordingMCP()
     asyncio.run(_plan_and_build(_Run("r", None, use_cache=False), mcp, "d", "r"))
     coder_args = [a for s, t, a in mcp.calls if t == "write_module"]
     tester_args = [a for s, t, a in mcp.calls if t == "write_tests"]
     assert [[f["id"] for f in json.loads(a["spec_slice_json"])] for a in coder_args] == [["FR1"], ["FR2"]]
     assert [[c["id"] for c in json.loads(a["acceptance_criteria_json"])] for a in tester_args] == [["FR1-AC1"], ["FR2-AC1"]]
-    every = [{"path": m["path"], "functions": m["functions"]} for m in PLAN["modules"]]
-    assert all(json.loads(a["interfaces_json"]) == every for a in coder_args)
+    first = {"path": PLAN["modules"][0]["path"], "functions": PLAN["modules"][0]["functions"]}
+    assert [json.loads(a["interfaces_json"]) for a in coder_args] == [[], [first]]
     assert all(a["use_cache"] is False for s, t, a in mcp.calls if s in STUBS)
+
+
+def test_cli_is_written_last_and_sees_every_other_module():
+    """The entry point is moved to the end of the build order, whatever the architect's order was."""
+    cli_first = {"entry_point": "demo/cli.py", "modules": [
+        {"path": "demo/cli.py", "purpose": "cli", "functions": ["main() -> int"], "features": []}, *PLAN["modules"]]}
+
+    class _CliFirstMCP(_RecordingMCP):
+        """Recording MCP whose architect lists the CLI first."""
+
+        async def call(self, server, tool, args):
+            """Answer design with the CLI-first plan, everything else as usual.
+
+            Args:
+                server: server short name.
+                tool: tool name.
+                args: tool arguments.
+
+            Returns:
+                The canned result.
+            """
+            if tool == "design":
+                self.calls.append((server, tool, args))
+                return {"result": cli_first, "usage": {"calls": 1}}
+            return await super().call(server, tool, args)
+
+    mcp = _CliFirstMCP()
+    asyncio.run(_plan_and_build(_Run("r", None, use_cache=False), mcp, "d", "r"))
+    coder_args = [a for s, t, a in mcp.calls if t == "write_module"]
+    order = [json.loads(a["module_plan_json"])["path"] for a in coder_args]
+    assert order == ["demo/calc.py", "demo/greet.py", "demo/cli.py"]
+    assert [m["path"] for m in json.loads(coder_args[-1]["interfaces_json"])] == ["demo/calc.py", "demo/greet.py"]
 
 
 def test_debugger_gets_only_one_files_failures_and_the_two_files_involved():
