@@ -152,3 +152,16 @@ def test_prompt_uses_the_real_package_name_and_no_placeholder_file(fake_llm):
     assert "pkg/" not in system and "name.py" not in system
     assert package_name(Spec(app_name="Cyber Defender!")) == "cyber_defender"
     assert package_name(Spec(app_name="2fast")) == "app"
+
+
+def test_an_eleven_module_plan_is_accepted(fake_llm):
+    """A plan with one module per FR plus a CLI (as the real model makes for CyberDefender) is valid."""
+    features = [{"id": f"FR{i}", "name": f"F{i}", "acceptance_criteria": [{"id": f"FR{i}-AC1", "text": "x"}]}
+                for i in range(1, 11)]
+    spec = Spec.model_validate({"app_name": "Demo", "features": features})
+    modules = [{"path": f"demo/m{i}.py", "purpose": "p", "functions": ["f() -> None"], "features": [f"FR{i}"]}
+               for i in range(1, 11)]
+    modules.append({"path": "demo/cli.py", "purpose": "CLI", "functions": ["main(argv: list[str] | None = None) -> int"]})
+    fake_llm({"architect": [{"text": {"entry_point": "demo/cli.py", "modules": modules}}]})
+    plan, usage = build_plan(spec)
+    assert len(plan.modules) == 11 and usage.calls == 1
