@@ -259,36 +259,80 @@ def _criteria_text(result: RunResult) -> dict[str, str]:
     return {ac.id.upper(): ac.text for f in result.spec.features for ac in f.acceptance_criteria}
 
 
-def ac_coverage_rows(result: RunResult) -> list[dict[str, str]]:
+_DEF_TEST = re.compile(r"^\s*(?:async\s+)?def\s+(test\w*)\s*\(", re.MULTILINE)
+
+
+def _test_names(source: str) -> list[str]:
+    """List the test functions in a test file, even one that does not parse.
+
+    Args:
+        source: the test file's text.
+
+    Returns:
+        Test function names. A file cut off mid-way (a syntax error) is read line by line instead.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return _DEF_TEST.findall(source)
+    return [n.name for n in ast.walk(tree)
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test")]
+
+
+def status_of_test(path: str, name: str, report: TestReport, ran: bool) -> str:
+    """Work out one test's status from a test report.
+
+    The test runner reports a file that cannot be imported or collected as a single failure whose id
+    is the bare file path (no ``::``), and a run-wide problem (timeout, crash) as ``(timeout)`` etc.
+    Both mean the file's tests did not run, so they get ``error``, never ``passed``.
+
+    Args:
+        path: the test file, e.g. ``tests/test_vault.py``.
+        name: the test function's name.
+        report: the test report to read.
+        ran: whether the tests were run at all.
+
+    Returns:
+        ``not run``, ``error``, ``failed``, ``unknown`` (the report lists only the first failures and
+        this test is not among them) or ``passed``.
+    """
+    if not ran:
+        return "not run"
+    ids = [f.test for f in report.failures]
+    if path in ids or any(i.startswith("(") for i in ids):
+        return "error"
+    if any(i.startswith(f"{path}::") and i.endswith(f"::{name}") for i in ids):
+        return "failed"
+    if report.failed + report.errors > len(ids):
+        return "unknown"
+    return "passed"
+
+
+
+def ac_coverage_rows(result: RunResult, report: TestReport | None = None) -> list[dict[str, str]]:
     """Build the "which test covers which acceptance criterion" table.
 
     Test names carry their AC id (``test_fr6_ac2_...``). Criteria with no test get a row too, so gaps
-    are visible.
+    are visible. Tests in a file that could not be imported are marked ``error``.
 
     Args:
         result: the run.
+        report: the report to show (e.g. from "Re-run tests"); defaults to the run's last report.
 
     Returns:
         Rows with ``AC``, ``test``, ``file``, ``status`` and ``criterion``.
     """
+    ran = report is not None or bool(result.test_rounds)
+    report = report or result.test_report
     criteria = _criteria_text(result)
-    failed = {f.test for f in result.test_report.failures}
     rows, covered = [], set()
     for path in split_files(result)[1]:
-        try:
-            tree = ast.parse(read_run_file(result.run_id, path))
-        except SyntaxError:
-            continue
-        for node in ast.walk(tree):
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or not node.name.startswith("test"):
-                continue
-            match = _AC_IN_TEST.match(node.name)
+        for name in _test_names(read_run_file(result.run_id, path)):
+            match = _AC_IN_TEST.match(name)
             ac = f"{match.group(1)}-AC{match.group(2)}".upper() if match else ""
             covered.add(ac)
-            node_failed = any(f.startswith(f"{path}::") and f.endswith(f"::{node.name}") for f in failed)
-            rows.append({"AC": ac or "(none)", "test": node.name, "file": path,
-                         "status": "failed" if node_failed else ("passed" if result.test_rounds else "not run"),
-                         "criterion": criteria.get(ac, "")})
+            rows.append({"AC": ac or "(none)", "test": name, "file": path,
+                         "status": status_of_test(path, name, report, ran), "criterion": criteria.get(ac, "")})
     rows += [{"AC": ac, "test": "(no test)", "file": "", "status": "missing", "criterion": text}
              for ac, text in criteria.items() if ac not in covered]
     return sorted(rows, key=lambda r: (_ac_sort_key(r["AC"]), r["test"]))
