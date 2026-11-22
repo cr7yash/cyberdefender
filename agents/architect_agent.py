@@ -3,7 +3,7 @@
 """Architect agent (``python -m agents.architect_agent``, stdio MCP server).
 
 Tool ``design(spec_json, use_cache)`` returns an ``AgentResult`` with an ``ArchitecturePlan``: at most
-8 Python modules, each with a purpose, exact public signatures (without ``def``) and the FR ids it
+12 Python modules, each with a purpose, exact public signatures (without ``def``) and the FR ids it
 implements, plus the CLI entry point, which is itself one of the modules so the coder writes it and
 ``run_app`` can run it as ``python -m <package>.cli``.
 
@@ -24,7 +24,7 @@ from agents.llm_json import ReplyInvalid, ask_json
 from common.schemas import AgentResult, ArchitecturePlan, Spec, Usage
 
 AGENT = "architect"
-MAX_MODULES = 8
+MAX_MODULES = 12  # 11 CyberDefender FRs plus a CLI; 8 made the real model drop FR9-FR11
 server = MCPServer(AGENT, instructions="Plan the Python modules and signatures for a spec.", log_level="WARNING")
 
 # <pkg> is replaced with the real package name. A neutral "<module>" placeholder keeps the model from
@@ -32,8 +32,8 @@ server = MCPServer(AGENT, instructions="Plan the Python modules and signatures f
 SYSTEM_TEMPLATE = (
     "You are a software architect. Plan a small Python 3.11 package named <pkg> for the spec. Reply with "
     'JSON only: {"modules": [{"path": "<pkg>/<module>.py", "purpose": str, "functions": [str], '
-    '"features": ["FR1"]}], "entry_point": "<pkg>/cli.py"}. Rules: at most 8 modules, every path inside '
-    "<pkg>/ with a descriptive module name; no test files. functions: exact public signatures with type "
+    '"features": ["FR1"]}], "entry_point": "<pkg>/cli.py"}. Rules: at most 12 modules, group closely '
+    "related features, every path inside <pkg>/ with a descriptive module name; no test files. functions: exact public signatures with type "
     "hints and no 'def', e.g. \"add(vault_path: str, master: str) -> None\"; classes as "
     '"ClassName(field: type, ...)". features: the FR ids the module implements; every FR belongs to at '
     "least one module. The entry point <pkg>/cli.py is also listed in modules, implements the CLI with "

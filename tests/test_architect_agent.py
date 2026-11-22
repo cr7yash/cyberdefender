@@ -74,7 +74,7 @@ def test_signatures_and_paths_are_cleaned(fake_llm):
     (_with(modules=PLAN["modules"] + [{"path": "tests/test_calc.py", "purpose": "t", "functions": ["x() -> None"]}]),
      "do not plan test files"),
     (_with(modules=PLAN["modules"] + [{"path": f"demo/m{i}.py", "purpose": "p", "functions": ["f() -> None"]}
-                                      for i in range(6)]), "use 1 to 8"),
+                                      for i in range(10)]), "use 1 to 12"),
     (_with(modules=PLAN["modules"] + [{"path": "../evil.py", "purpose": "p", "functions": ["f() -> None"]}]),
      "relative path inside the package"),
     (_with(modules=PLAN["modules"] + [{"path": "demo/x.py", "purpose": "p", "functions": ["f() -> None"],
