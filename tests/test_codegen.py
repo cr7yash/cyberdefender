@@ -10,6 +10,7 @@ from agents.codegen import (
     finish_file,
     generate_python,
     missing_docstrings,
+    salvage_prefix,
     signature_name,
     strip_fences,
     syntax_problem,
@@ -88,3 +89,22 @@ def test_generate_python_returns_the_last_attempt_when_problems_remain(fake_llm)
     fake_llm({"coder": [f"```python\n{SOURCE}```"]})
     code, usage = generate_python("sys", "write it", "coder", lambda code: ["missing planned definitions"])
     assert code == SOURCE and usage.calls == 2
+
+
+CUT_OFF = ("import pytest\n\n\ndef test_fr1_ac1_a():\n    assert 1 + 1 == 2\n\n\n"
+           "def test_fr1_ac2_b():\n    events = [{'event_type': 'flow', 'src_ip': '1")
+
+
+def test_salvage_keeps_finished_functions_of_a_cut_off_file():
+    """Yash's case: a file that stops inside a string keeps every function before the cut."""
+    kept = salvage_prefix(CUT_OFF)
+    assert syntax_problem(kept) == "" and defined_names(kept) == {"test_fr1_ac1_a"}
+    assert salvage_prefix("x = 'never closed") == ""  # nothing worth keeping
+
+
+def test_cut_off_reply_is_retried_then_saved_in_a_runnable_form(fake_llm):
+    """A cut-off reply asks for a shorter file; if the retry is cut off too, the parsing part is kept."""
+    fake = fake_llm({"tester": [f"```python\n{CUT_OFF}"]})
+    code, usage = generate_python("sys", "write tests", "tester", lambda code: [])
+    assert usage.calls == 2 and syntax_problem(code) == "" and "def test_fr1_ac1_a" in code
+    assert "the file was cut off" in fake.requests[1]["messages"][-1]["content"]
