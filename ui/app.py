@@ -125,6 +125,8 @@ def run_section() -> None:
     if job.running:
         live_progress()
     else:
+        if st.session_state.result is None and job.result is not None:
+            st.session_state.result = job.result  # finished between two redraws of the progress box
         show_events(job)
         if job.error:
             st.error(job.error)
