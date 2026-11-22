@@ -239,6 +239,33 @@ def run_app_tab(result: RunResult) -> None:
         show_app_run(run, command)
 
 
+def usage_tab(result: RunResult) -> None:
+    """Show LLM calls and tokens per agent, totals, a chart, and MCP calls per server.
+
+    Args:
+        result: the run.
+    """
+    totals = result.totals
+    a, b, c, d = st.columns(4)
+    a.metric("LLM calls", totals.calls)
+    b.metric("Prompt tokens", f"{totals.prompt_tokens:,}")
+    c.metric("Completion tokens", f"{totals.completion_tokens:,}")
+    d.metric("Cache hits", totals.cache_hits)
+    frame = pd.DataFrame(helpers.usage_rows(result))
+    st.dataframe(frame, hide_index=True, width="stretch")
+    per_agent = frame[frame["agent"] != "TOTAL"]
+    if not per_agent.empty:
+        st.markdown("**Tokens per agent**")
+        st.bar_chart(per_agent, x="agent", y=["prompt tokens", "completion tokens"], stack=True)
+    st.caption("Every HTTP call to Ollama counts, including JSON retries and each debugger tool-loop step. "
+               "A cache hit costs 0 calls and 0 tokens. Ollama can omit prompt_eval_count for a cached "
+               "prompt, which is then counted as 0.")
+    servers = helpers.server_rows(result)
+    if servers:
+        st.markdown("**MCP tool calls per server**")
+        st.bar_chart(pd.DataFrame(servers), x="server", y="MCP calls", horizontal=True)
+
+
 def results_section() -> None:
     """Show the tabs for the current run's results."""
     result: RunResult | None = st.session_state.result
@@ -249,7 +276,7 @@ def results_section() -> None:
         st.caption("Demo mode: " + ", ".join(result.fr_subset))
     for error in result.errors:
         st.warning(error)
-    code, tests, test_results, app = st.tabs(["Code", "Tests", "Test Results", "Run App"])
+    code, tests, test_results, app, usage = st.tabs(["Code", "Tests", "Test Results", "Run App", "LLM Usage"])
     with code:
         code_tab(result)
     with tests:
@@ -258,6 +285,8 @@ def results_section() -> None:
         results_tab(result)
     with app:
         run_app_tab(result)
+    with usage:
+        usage_tab(result)
 
 
 def main() -> None:

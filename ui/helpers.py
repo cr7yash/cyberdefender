@@ -15,7 +15,7 @@ from pathlib import Path
 
 from common.config import REPO_ROOT
 from common.mcp_client import MCPClient
-from common.schemas import AppRun, RunResult, TestReport
+from common.schemas import AppRun, RunResult, TestReport, Usage
 from servers.paths import PathRejected, output_root, safe_path
 
 EXAMPLE_DESCRIPTION = REPO_ROOT / "inputs" / "cyberdefender_description.md"
@@ -372,3 +372,46 @@ def run_app(run_id: str, entry_point: str, args: list[str]) -> AppRun:
     """
     return AppRun.model_validate(_call_tool("test_runner", "run_app",
                                             {"run_id": run_id, "entry_point": entry_point, "args": args}))
+
+
+def usage_rows(result: RunResult) -> list[dict[str, object]]:
+    """Build the LLM usage table: one row per agent plus a TOTAL row.
+
+    Args:
+        result: the run.
+
+    Returns:
+        Rows with ``agent``, ``calls``, ``prompt tokens``, ``completion tokens``, ``total tokens``,
+        ``cache hits`` and ``seconds`` (time spent in that agent's stage).
+    """
+    def row(name: str, usage: Usage, seconds: float | None) -> dict[str, object]:
+        """Turn one Usage into a table row.
+
+        Args:
+            name: agent name or ``TOTAL``.
+            usage: the usage.
+            seconds: stage time, or None.
+
+        Returns:
+            The row.
+        """
+        return {"agent": name, "calls": usage.calls, "prompt tokens": usage.prompt_tokens,
+                "completion tokens": usage.completion_tokens, "total tokens": usage.total_tokens,
+                "cache hits": usage.cache_hits, "seconds": seconds}
+
+    rows = [row(name, usage, result.stage_seconds.get(name)) for name, usage in result.usage_by_agent.items()]
+    rows.append(row("TOTAL", result.totals, round(sum(result.stage_seconds.values()), 1) or None))
+    return rows
+
+
+def server_rows(result: RunResult) -> list[dict[str, object]]:
+    """Count MCP tool calls per server (separate from LLM calls).
+
+    Args:
+        result: the run.
+
+    Returns:
+        Rows with ``server`` and ``MCP calls``, busiest first.
+    """
+    return [{"server": s, "MCP calls": n}
+            for s, n in sorted(result.calls_by_server.items(), key=lambda item: (-item[1], item[0]))]
