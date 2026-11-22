@@ -21,7 +21,14 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import ValidationError
 
-from agents.codegen import defined_names, finish_file, generate_python, save_file, signature_name
+from agents.codegen import (
+    defined_names,
+    finish_file,
+    generate_python,
+    save_file,
+    signature_name,
+    undefined_names,
+)
 from common.schemas import AgentResult, Feature, FileArtifact, ModulePlan
 
 AGENT = "coder"
@@ -92,16 +99,22 @@ def _missing_planned(module: ModulePlan):
     wanted = {signature_name(sig) for sig in module.functions} - {""}
 
     def check(code: str) -> list[str]:
-        """List planned names missing from the code.
+        """List planned names missing from the code, and names it uses without defining.
 
         Args:
             code: Python source that parses.
 
         Returns:
-            One problem naming the missing definitions, or nothing.
+            Problems naming the missing definitions and the undefined names, or nothing.
         """
+        problems = []
         missing = sorted(wanted - defined_names(code))
-        return [f"missing planned definitions {missing}"] if missing else []
+        if missing:
+            problems.append(f"missing planned definitions {missing}")
+        undefined = undefined_names(code)
+        if undefined:
+            problems.append(f"undefined names {undefined} (import or define them)")
+        return problems
     return check
 
 

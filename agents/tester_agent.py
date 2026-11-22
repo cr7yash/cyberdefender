@@ -22,7 +22,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import ValidationError
 
-from agents.codegen import finish_file, generate_python, save_file
+from agents.codegen import finish_file, generate_python, save_file, undefined_names
 from agents.coder_agent import module_import
 from common.schemas import AcceptanceCriterion, AgentResult, FileArtifact, ModulePlan
 
@@ -106,7 +106,8 @@ def _test_checks(module: ModulePlan, criteria: list[AcceptanceCriterion]):
             code: test source that parses.
 
         Returns:
-            Problems: criteria without a test, no tests at all, or no import of the module.
+            Problems: criteria without a test, no tests at all, no import of the module, or
+            names used without an import.
         """
         tree = ast.parse(code)
         names = [n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -125,6 +126,9 @@ def _test_checks(module: ModulePlan, criteria: list[AcceptanceCriterion]):
             for n in ast.walk(tree))
         if not imported:
             problems.append(f"the tests do not import {dotted}")
+        undefined = undefined_names(code)
+        if undefined:
+            problems.append(f"undefined names {undefined} (import them, e.g. import pytest)")
         return problems
     return check
 

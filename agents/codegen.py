@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import ast
+import builtins
 import re
 from collections.abc import Callable
 
@@ -74,6 +75,49 @@ def defined_names(code: str) -> set[str]:
     except SyntaxError:
         return set()
     return {node.name for node in tree.body if isinstance(node, _DEF_TYPES)}
+
+
+def undefined_names(code: str) -> list[str]:
+    """Find names a module uses but never defines, imports or gets from builtins.
+
+    A small, dependency-free stand-in for pyflakes' "undefined name" check. It is deliberately loose
+    about scopes (a name bound anywhere counts as bound), so it never flags correct code; it catches
+    the common model mistake of using ``Set`` or ``Path`` without importing them.
+
+    Args:
+        code: Python source that parses.
+
+    Returns:
+        Sorted undefined names (empty if the code does not parse or uses ``import *``).
+    """
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []
+    bound = set(dir(builtins)) | {"__file__", "__name__", "__doc__", "__spec__", "__package__",
+                                  "__loader__", "__builtins__", "__path__"}
+    used: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            (used if isinstance(node.ctx, ast.Load) else bound).add(node.id)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                if alias.name == "*":
+                    return []
+                bound.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, _DEF_TYPES):
+            bound.add(node.name)
+        elif isinstance(node, ast.arg):
+            bound.add(node.arg)
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+            bound.add(node.name)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            bound.update(node.names)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            bound.add(node.rest)
+        elif type(node).__name__ in ("TypeVar", "ParamSpec", "TypeVarTuple"):
+            bound.add(node.name)
+    return sorted(used - bound)
 
 
 def signature_name(signature: str) -> str:
