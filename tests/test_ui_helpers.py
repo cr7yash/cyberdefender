@@ -201,3 +201,37 @@ def test_pipeline_job_reports_the_innermost_error(monkeypatch):
         time.sleep(0.05)
     assert job.error.startswith("RuntimeError: Connection closed (an MCP server exited at start")
     assert job.snapshot()[-1][1] == "error"
+
+
+def test_tests_in_a_file_that_fails_to_import_are_errors(run, output_dir):
+    """Yash's case: an import error makes the runner report the bare file path, so its tests are errors."""
+    (output_dir / run.run_id / "tests" / "test_calc.py").write_text(
+        "from demo.calc import nope\n\n\ndef test_fr1_ac1_x():\n    assert True\n")
+    report = helpers.rerun_tests(run.run_id)  # the real test_runner server
+    assert [f.test for f in report.failures] == ["tests/test_calc.py"] and report.errors == 1
+    rows = helpers.ac_coverage_rows(run, report)
+    assert [(r["test"], r["status"]) for r in rows if r["file"]] == [("test_fr1_ac1_x", "error")]
+
+
+def test_tests_in_a_cut_off_file_are_listed_as_errors(run, output_dir):
+    """A test file cut off mid-way still lists its tests (as errors) instead of hiding them."""
+    (output_dir / run.run_id / "tests" / "test_calc.py").write_text(
+        "def test_fr1_ac1_a():\n    assert True\n\n\ndef test_fr1_ac2_b():\n    x = 'unterminated\n")
+    report = TestReport(errors=1, failures=[TestFailure(test="tests/test_calc.py", message="SyntaxError")])
+    rows = {r["test"]: r["status"] for r in helpers.ac_coverage_rows(run, report)}
+    assert rows == {"test_fr1_ac1_a": "error", "test_fr1_ac2_b": "error"}
+
+
+@pytest.mark.parametrize("failures, counts, status", [
+    ([], (0, 0), "passed"),
+    (["tests/test_calc.py::test_fr1_ac1_adds"], (1, 0), "failed"),
+    (["tests/test_calc.py"], (0, 1), "error"),
+    (["(timeout)"], (0, 1), "error"),
+    ([f"tests/test_calc.py::other_{i}" for i in range(10)], (12, 0), "unknown"),
+])
+def test_status_of_one_test(failures, counts, status):
+    """A test is failed, error, unknown (failure list cut at 10) or passed, from the report alone."""
+    report = TestReport(failed=counts[0], errors=counts[1],
+                        failures=[TestFailure(test=t, message="m") for t in failures])
+    assert helpers.status_of_test("tests/test_calc.py", "test_fr1_ac1_adds", report, ran=True) == status
+    assert helpers.status_of_test("tests/test_calc.py", "test_fr1_ac1_adds", report, ran=False) == "not run"
