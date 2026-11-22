@@ -117,3 +117,19 @@ def test_past_run_can_be_reopened(fake_pipeline):
     assert not at.exception
     assert at.session_state["result"].run_id == "20261121-130000-beef"
     assert len(at.tabs) == 7
+
+
+def test_rerun_report_replaces_the_counts(fake_pipeline, monkeypatch):
+    """After Re-run tests, the counts show the new report, on the same redraw."""
+    from ui import helpers
+
+    monkeypatch.setattr(helpers, "rerun_tests", lambda run_id: TestReport(passed=0, errors=1))
+    _fake_run(on_progress=lambda stage, message: None, fr_subset=None, app_args=None)
+    at = AppTest.from_file(APP, default_timeout=30).run()
+    at.session_state["result"] = helpers.load_run("20261121-130000-beef")
+    at.run()
+    assert ("Errors", "0") in [(m.label, m.value) for m in at.metric]
+    next(b for b in at.button if b.label == "Re-run tests").click().run()
+    assert not at.exception
+    assert ("Errors", "1") in [(m.label, m.value) for m in at.metric]
+    assert any("Showing the re-run" in i.value for i in at.info)
