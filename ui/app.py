@@ -190,7 +190,7 @@ def results_tab(result: RunResult) -> None:
         st.markdown("**Pass rate per repair round**")
         frame = pd.DataFrame(rounds)
         st.dataframe(frame, hide_index=True, width="stretch")
-        st.bar_chart(frame, x="round", y="pass rate %")
+        st.bar_chart(frame, x="round", y="pass rate %", sort=False)  # keep round order
     for failure in report.failures:
         with st.expander(f"❌ {failure.test}"):
             st.code(failure.message)
@@ -258,7 +258,7 @@ def usage_tab(result: RunResult) -> None:
     per_agent = frame[frame["agent"] != "TOTAL"]
     if not per_agent.empty:
         st.markdown("**Tokens per agent**")
-        st.bar_chart(per_agent, x="agent", y=["prompt tokens", "completion tokens"], stack=True)
+        st.bar_chart(per_agent, x="agent", y=["prompt tokens", "completion tokens"], stack=True, sort=False)
     st.caption("Every HTTP call to Ollama counts, including JSON retries and each debugger tool-loop step. "
                "A cache hit costs 0 calls and 0 tokens. Ollama can omit prompt_eval_count for a cached "
                "prompt, which is then counted as 0.")
