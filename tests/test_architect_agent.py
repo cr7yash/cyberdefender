@@ -7,7 +7,7 @@ import json
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
-from agents.architect_agent import _spec_prompt, build_plan
+from agents.architect_agent import _spec_prompt, build_plan, package_name
 from common.llm_client import FAKE_ENV
 from common.mcp_client import MCPClient, MCPToolError
 from common.schemas import ArchitecturePlan, Spec
@@ -141,3 +141,14 @@ def test_design_tool_reports_bad_spec_json(tmp_path, monkeypatch):
     """Invalid spec_json reaches the orchestrator as a tool error with a readable message."""
     with pytest.raises(MCPToolError, match="not a valid Spec"):
         _call_design(tmp_path, monkeypatch, '{"features": "nope"}')
+
+
+def test_prompt_uses_the_real_package_name_and_no_placeholder_file(fake_llm):
+    """The system prompt names the real package and has no example file name the model could copy."""
+    fake = fake_llm({"architect": [{"text": PLAN}]})
+    build_plan(SPEC)
+    system = fake.requests[0]["messages"][0]["content"]
+    assert "package named demo" in system and '"demo/<module>.py"' in system and '"demo/cli.py"' in system
+    assert "pkg/" not in system and "name.py" not in system
+    assert package_name(Spec(app_name="Cyber Defender!")) == "cyber_defender"
+    assert package_name(Spec(app_name="2fast")) == "app"
