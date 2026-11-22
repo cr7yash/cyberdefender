@@ -273,8 +273,8 @@ Read PLAN.md and AGENTS.md. Implement:
    reject ".." and absolute paths.
 4. servers/test_runner_server.py:
    - run_pytest(run_id, test_ids=None, timeout_s=60) runs pytest in output/<run_id> in a subprocess with a
-     timeout (optionally only the given tests), and returns TestReport JSON (counts + up to 10 failure
-     messages, each trimmed to 800 chars to save tokens). Write a pytest.ini into the run folder (pythonpath = .) so tests can import the generated modules
+     timeout (optionally only the given tests), and returns TestReport JSON (counts + up to 3 failure messages per test file,
+     each trimmed to 800 chars to save tokens). Write a pytest.ini into the run folder (pythonpath = .) so tests can import the generated modules
      and pytest does not pick up the repo's own pytest.ini.
    - run_app(run_id, entry_point, args: list[str], timeout_s=30) runs the generated CLI (the plan's
      entry_point, as `python -m <module>`) with those args (cwd = run

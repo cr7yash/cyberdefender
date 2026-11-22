@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+from collections import Counter
 from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
@@ -25,7 +26,7 @@ from servers.paths import PathRejected, run_dir, safe_path
 server = MCPServer("test_runner", instructions="Run the tests and the CLI of one AI Coder run.",
                    log_level="WARNING")
 
-MAX_FAILURES = 10
+MAX_FAILURES_PER_FILE = 3  # the debugger works one test file at a time; 3 examples are enough
 MAX_MESSAGE_CHARS = 800
 MAX_OUTPUT_CHARS = 4000
 TIMEOUT_EXIT_CODE = 124
@@ -123,7 +124,7 @@ def _parse_junit(xml_path: Path, root: Path) -> TestReport:
         root: run folder.
 
     Returns:
-        Counts plus up to MAX_FAILURES trimmed failure messages.
+        Counts plus up to MAX_FAILURES_PER_FILE trimmed failure messages per test file.
     """
     tree = ET.parse(xml_path)
     suites = [tree.getroot()] if tree.getroot().tag == "testsuite" else list(tree.getroot())
@@ -131,16 +132,20 @@ def _parse_junit(xml_path: Path, root: Path) -> TestReport:
     failed = sum(int(s.get("failures", 0)) for s in suites)
     errors = sum(int(s.get("errors", 0)) for s in suites)
     skipped = sum(int(s.get("skipped", 0)) for s in suites)
-    failures = []
+    failures, per_file = [], Counter()
     for case in tree.iter("testcase"):
         problem = case.find("failure")
         if problem is None:
             problem = case.find("error")
-        if problem is None or len(failures) >= MAX_FAILURES:
+        if problem is None:
+            continue
+        test = _node_id(root, case.get("classname", ""), case.get("name", ""))
+        test_file = test.split("::", 1)[0]
+        per_file[test_file] += 1
+        if per_file[test_file] > MAX_FAILURES_PER_FILE:
             continue
         message = _clean_traceback((problem.text or "") or problem.get("message", ""), root)
-        failures.append(TestFailure(test=_node_id(root, case.get("classname", ""), case.get("name", "")),
-                                    message=_tail(message, MAX_MESSAGE_CHARS)))
+        failures.append(TestFailure(test=test, message=_tail(message, MAX_MESSAGE_CHARS)))
     return TestReport(passed=max(total - failed - errors - skipped, 0), failed=failed, errors=errors,
                       failures=failures)
 

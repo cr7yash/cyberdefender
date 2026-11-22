@@ -116,12 +116,16 @@ def test_no_tests_and_timeout_are_single_errors():
     assert report.errors == 1 and "within 2s" in report.failures[0].message
 
 
-def test_failures_are_capped_and_trimmed():
-    """At most 10 failures come back, each at most 800 characters."""
+def test_failures_are_capped_per_file_and_trimmed():
+    """Each test file sends at most MAX_FAILURES_PER_FILE failures, so one noisy file cannot hide
+    the others (run 3 lost all of test_rules.py behind a global cap); each message is trimmed."""
     many = "\n".join(f"def test_{i}():\n    assert False, 'x' * 2000\n" for i in range(15))
-    _project(tests=many)
+    _project(tests=many, extra={"tests/test_later.py": "def test_a():\n    assert False\n"})
     report = tr.run_pytest("r1")
-    assert report.failed == 15 and len(report.failures) == tr.MAX_FAILURES
+    assert report.failed == 16
+    files = [f.test.split("::")[0] for f in report.failures]
+    assert files.count("tests/test_calc.py") == tr.MAX_FAILURES_PER_FILE
+    assert files.count("tests/test_later.py") == 1
     assert all(len(f.message) <= tr.MAX_MESSAGE_CHARS for f in report.failures)
 
 
