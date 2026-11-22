@@ -166,7 +166,7 @@ def tests_tab(result: RunResult) -> None:
     Args:
         result: the run.
     """
-    rows = helpers.ac_coverage_rows(result)
+    rows = helpers.ac_coverage_rows(result, st.session_state.reruns.get(result.run_id))
     if rows:
         missing = sum(r["status"] == "missing" for r in rows)
         st.markdown(f"**Acceptance criteria coverage** ({missing} criteria without a test)")
@@ -174,13 +174,31 @@ def tests_tab(result: RunResult) -> None:
     file_viewer(result, helpers.split_files(result)[1], "test_file")
 
 
+def rerun_tests(run_id: str) -> None:
+    """Re-run a run's tests and keep the report (Re-run tests button callback).
+
+    A callback runs before the page is drawn, so the counts and the coverage table on this redraw
+    already show the new report.
+
+    Args:
+        run_id: the run whose tests to re-run.
+    """
+    st.session_state.reruns[run_id] = helpers.rerun_tests(run_id)
+
+
 def results_tab(result: RunResult) -> None:
     """Show test counts, the pass rate per repair round, failures, and a Re-run tests button.
+
+    After "Re-run tests", the counts and failures show the re-run's report (the rounds stay as the
+    pipeline recorded them).
 
     Args:
         result: the run.
     """
-    report = result.test_report
+    rerun = st.session_state.reruns.get(result.run_id)
+    report = rerun or result.test_report
+    if rerun is not None:
+        st.info(f"Showing the re-run: {rerun.passed} passed, {rerun.failed} failed, {rerun.errors} errors")
     a, b, c = st.columns(3)
     a.metric("Passed", report.passed)
     b.metric("Failed", report.failed)
@@ -194,12 +212,8 @@ def results_tab(result: RunResult) -> None:
     for failure in report.failures:
         with st.expander(f"❌ {failure.test}"):
             st.code(failure.message)
-    if st.button("Re-run tests", help="Runs pytest again through the test_runner MCP server"):
-        with st.spinner("Running pytest…"):
-            st.session_state.reruns[result.run_id] = helpers.rerun_tests(result.run_id)
-    rerun = st.session_state.reruns.get(result.run_id)
-    if rerun is not None:
-        st.success(f"Re-run: {rerun.passed} passed, {rerun.failed} failed, {rerun.errors} errors")
+    st.button("Re-run tests", help="Runs pytest again through the test_runner MCP server",
+              on_click=rerun_tests, args=(result.run_id,))
 
 
 def show_app_run(run: AppRun, command: str) -> None:
