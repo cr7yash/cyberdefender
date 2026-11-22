@@ -189,8 +189,42 @@ def missing_docstrings(code: str) -> list[str]:
     return [n.name for n in ast.walk(tree) if isinstance(n, _DEF_TYPES) and ast.get_docstring(n) is None]
 
 
+FUTURE_ANNOTATIONS = "from __future__ import annotations"
+
+
+def add_future_annotations(code: str) -> str:
+    """Add ``from __future__ import annotations`` so type hints are never evaluated at import time.
+
+    Then a name used only in an annotation (``-> Set[str]`` without importing ``Set``) cannot crash
+    the import of the module and of everything that imports it.
+
+    Args:
+        code: Python source.
+
+    Returns:
+        The source with the import after the module docstring (or at the top), unchanged if it already
+        has it, has no statements, or does not parse.
+    """
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return code
+    has_it = any(isinstance(n, ast.ImportFrom) and n.module == "__future__"
+                 and any(a.name == "annotations" for a in n.names) for n in tree.body)
+    if has_it or not tree.body:
+        return code
+    first = tree.body[0]
+    is_docstring = isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) \
+        and isinstance(first.value.value, str)
+    index = first.end_lineno if is_docstring else first.lineno - 1
+    lines = code.splitlines(keepends=True)
+    lines.insert(index, FUTURE_ANNOTATIONS + "\n")
+    fixed = "".join(lines)
+    return fixed if not syntax_problem(fixed) else code
+
+
 def finish_file(code: str, path: str, purpose: str) -> str:
-    """Apply the generated-code rules: header first, then a docstring everywhere.
+    """Apply the generated-code rules: header first, postponed annotations, a docstring everywhere.
 
     Args:
         code: Python source from the model.
@@ -205,7 +239,7 @@ def finish_file(code: str, path: str, purpose: str) -> str:
                      or not lines[0].strip()):
         lines.pop(0)
     body = "\n".join(lines) + "\n"
-    return add_missing_docstrings(f"{HEADER}\n# File: {path} — {purpose}\n{body}")
+    return add_missing_docstrings(add_future_annotations(f"{HEADER}\n# File: {path} — {purpose}\n{body}"))
 
 
 def salvage_prefix(code: str) -> str:
