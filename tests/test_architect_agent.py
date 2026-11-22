@@ -163,3 +163,33 @@ def test_an_eleven_module_plan_is_accepted(fake_llm):
     fake_llm({"architect": [{"text": {"entry_point": "demo/cli.py", "modules": modules}}]})
     plan, usage = build_plan(spec)
     assert len(plan.modules) == 11 and usage.calls == 1
+
+
+@pytest.mark.parametrize("reply, entry, cli_functions", [
+    # entry point names a file that is not planned, but the CLI module with main() is there
+    (_with(entry_point="pkg/cli.py"), "demo/cli.py", ["main(argv: list[str] | None = None) -> int"]),
+    # entry point missing altogether
+    ({"modules": PLAN["modules"]}, "demo/cli.py", ["main(argv: list[str] | None = None) -> int"]),
+    # no module has main(): a demo/cli.py module is added
+    (_with(entry_point="demo/main.py", modules=PLAN["modules"][:2]), "demo/cli.py",
+     ["main(argv: list[str] | None = None) -> int"]),
+    # demo/cli.py is planned without main(): main() is added to it
+    (_with(modules=PLAN["modules"][:2] + [{**PLAN["modules"][2], "functions": ["run() -> None"]}]), "demo/cli.py",
+     ["run() -> None", "main(argv: list[str] | None = None) -> int"]),
+])
+def test_entry_point_is_repaired_without_a_retry(fake_llm, reply, entry, cli_functions):
+    """Entry-point mistakes the real model makes are fixed in code, so one call is enough."""
+    fake_llm({"architect": [{"text": reply}]})
+    plan, usage = build_plan(SPEC)
+    assert usage.calls == 1 and plan.entry_point == entry
+    cli = next(m for m in plan.modules if m.path == entry)
+    assert cli.functions == cli_functions
+
+
+def test_module_with_main_becomes_the_entry_point(fake_llm):
+    """If main() lives in another module (not cli.py), that module is the entry point."""
+    modules = [PLAN["modules"][0], {**PLAN["modules"][1], "functions": [
+        "greet(name: str) -> str", "main(argv: list[str] | None = None) -> int"], "features": ["FR2"]}]
+    fake_llm({"architect": [{"text": {"entry_point": "demo/cli.py", "modules": modules}}]})
+    plan, _ = build_plan(SPEC)
+    assert plan.entry_point == "demo/greet.py" and len(plan.modules) == 2
