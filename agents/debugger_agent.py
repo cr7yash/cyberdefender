@@ -3,16 +3,19 @@
 """Debugger agent (``python -m agents.debugger_agent``, stdio MCP server).
 
 Tool ``fix(run_id, failures_json, file_paths_json, use_cache)`` gets the failures of one test file and
-the two files involved (``[test_file, module_file]``) and returns an ``AgentResult`` with a
-``DebugResult`` (the files it changed, and whether the failing tests passed on its last run).
+the files involved (``[test_file, module_file]``, plus the module where the traceback ends when that is
+another one) and returns an ``AgentResult`` with a ``DebugResult`` (the files it changed, and whether
+the failing tests passed on its last run).
 
-How it works: the agent reads both files through the workspace server and puts them, with the trimmed
+How it works: the agent reads the files through the workspace server and puts them, with the trimmed
 failure messages, in the first prompt. Then the LLM (the tool-calling model from config.yaml) runs a
-**bounded tool loop**: it picks ``read_file``, ``write_file`` or ``run_pytest`` and the agent forwards
-each call to the real MCP tool servers. It may fix the source module *or* the test, whichever is
-wrong. The loop stops when the failing tests pass, when the model stops calling tools, or after
-``pipeline.max_tool_calls_per_round`` tool calls. Every LLM step counts in usage, and every MCP call
-is in the trace. Only the two given files can be read or written.
+**bounded tool loop**: it picks ``read_file``, ``replace_in_file`` (a small exact edit, the cheap and
+reliable choice for an 8B model), ``write_file`` (a whole short file) or ``run_pytest``, and the agent
+forwards each call to the real MCP tool servers. It may fix the source module *or* the test, whichever
+is wrong. A tool call cut off at the token cap is answered with a hint to make a smaller edit instead
+of ending the loop. The loop stops when the failing tests pass, when the model stops calling tools, or
+after ``pipeline.max_tool_calls_per_round`` tool calls (a cut-off call counts as one). Every LLM step
+counts in usage, and every MCP call is in the trace. Only the given files can be read or written.
 """
 from __future__ import annotations
 
@@ -25,7 +28,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import ValidationError
 
-from agents.codegen import HEADER, add_missing_docstrings, strip_fences, syntax_problem
+from agents.codegen import HEADER, add_future_annotations, add_missing_docstrings, strip_fences, syntax_problem
 from common.config import load_config
 from common.llm_client import LLMError, chat, tool_message
 from common.mcp_client import MCPClient, MCPToolError
@@ -37,20 +40,27 @@ server = MCPServer(AGENT, instructions="Repair failing generated tests with a bo
                    log_level="WARNING")
 
 SYSTEM = (
-    "You fix failing pytest tests in a generated Python project. You get the failures and the two files "
-    "involved: the test file and the module it tests. Decide which one is wrong. The acceptance criterion "
-    "in the test's name and docstring is the truth: fix the module when it breaks the criterion, fix the "
-    "test when the test expects something the criterion does not say or calls the module wrongly. "
-    "Use write_file with the complete new file (keep the header comments and every docstring), then "
-    "run_pytest to check. Change as little as possible. Stop calling tools when the tests pass."
+    "You fix failing pytest tests in a generated Python project. You get the failures and the files "
+    "involved: the test file, the module it tests, and maybe the module where the traceback ends. Decide "
+    "which one is wrong. The acceptance criterion in the test's name and docstring is the truth: fix the "
+    "module when it breaks the criterion, fix the test when the test expects something the criterion "
+    "does not say or calls the module wrongly. Make small edits with replace_in_file (old must be copied "
+    "exactly from the file and appear once, e.g. add a missing import); use write_file only to rewrite a "
+    "short file. Then run_pytest to check. Stop calling tools when the tests pass."
 )
 
 TOOLS = [
     {"type": "function", "function": {
-        "name": "read_file", "description": "Read one of the two files involved.",
+        "name": "read_file", "description": "Read one of the files involved.",
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}},
     {"type": "function", "function": {
-        "name": "write_file", "description": "Replace one of the two files with its complete new content.",
+        "name": "replace_in_file",
+        "description": "Replace one exact snippet of a file (it must appear exactly once) with new text.",
+        "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "old": {"type": "string"},
+                                                        "new": {"type": "string"}},
+                       "required": ["path", "old", "new"]}}},
+    {"type": "function", "function": {
+        "name": "write_file", "description": "Replace a whole (short) file with its complete new content.",
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
                        "required": ["path", "content"]}}},
     {"type": "function", "function": {
@@ -58,6 +68,8 @@ TOOLS = [
         "parameters": {"type": "object", "properties": {}}}},
 ]
 _TOOL_NAMES = {t["function"]["name"] for t in TOOLS}
+CUT_OFF_HINT = ("Your tool call was not valid JSON: it was cut off at the length limit, so nothing was done. "
+                "Do not send whole files. Use replace_in_file with a small change (a few lines).")
 _JSON_OBJECT = re.compile(r"\{.*\}", re.DOTALL)
 
 
@@ -88,6 +100,19 @@ def text_tool_calls(text: str) -> list[dict[str, Any]]:
     return calls
 
 
+def looks_like_tool_call(text: str) -> bool:
+    """Tell whether a reply tried to call a tool in its text (used when the JSON did not parse).
+
+    Args:
+        text: the assistant's text.
+
+    Returns:
+        True if it starts like a JSON object or names one of the tools.
+    """
+    body = (text or "").lstrip()
+    return body.startswith("{") or any(f'"{name}"' in body for name in _TOOL_NAMES)
+
+
 def keep_header(new: str, old: str) -> str:
     """Make a rewritten file keep the original header lines and docstrings.
 
@@ -105,7 +130,7 @@ def keep_header(new: str, old: str) -> str:
     body = new.splitlines()
     while body and (body[0].startswith(("# Generated by", "# File:")) or not body[0].strip()):
         body.pop(0)
-    return add_missing_docstrings("\n".join(header + body) + "\n")
+    return add_missing_docstrings(add_future_annotations("\n".join(header + body) + "\n"))
 
 
 def report_summary(report: TestReport) -> dict[str, Any]:
@@ -182,38 +207,59 @@ class _Session:
         """Run one tool the model asked for and describe the result for the model.
 
         Args:
-            name: ``read_file``, ``write_file`` or ``run_pytest``.
+            name: ``read_file``, ``replace_in_file``, ``write_file`` or ``run_pytest``.
             args: the call's arguments.
 
         Returns:
             Text (or JSON text) to send back as the tool message.
         """
         path = str(args.get("path", "")).strip().removeprefix("./")
-        if name in ("read_file", "write_file") and path not in self.files:
+        if name in ("read_file", "replace_in_file", "write_file") and path not in self.files:
             return f"error: only these files can be used: {sorted(self.files)}"
         try:
             if name == "read_file":
                 data = await self.mcp.call("workspace", "read_file", {"run_id": self.run_id, "path": path})
                 return FileArtifact.model_validate(data).content
+            if name == "replace_in_file":
+                return await self._replace(path, str(args.get("old", "")), str(args.get("new", "")))
             if name == "write_file":
-                return await self._write(path, str(args.get("content", "")))
+                return await self._save(path, keep_header(strip_fences(str(args.get("content", ""))),
+                                                          self.files[path]))
             if name == "run_pytest":
                 return json.dumps(report_summary(await self.run_tests()))
         except MCPToolError as exc:
             return f"error: {exc}"
-        return f"error: unknown tool {name!r}; use read_file, write_file or run_pytest"
+        return f"error: unknown tool {name!r}; use read_file, replace_in_file, write_file or run_pytest"
 
-    async def _write(self, path: str, content: str) -> str:
-        """Write a fixed file after checking that it parses.
+    async def _replace(self, path: str, old: str, new: str) -> str:
+        """Apply one small edit: replace a snippet that appears exactly once.
 
         Args:
-            path: one of the two allowed files.
-            content: the complete new content from the model.
+            path: one of the allowed files.
+            old: text copied from the file.
+            new: the text to put in its place.
+
+        Returns:
+            A confirmation, or why nothing was changed (snippet missing or not unique, syntax error).
+        """
+        content = self.files[path]
+        count = content.count(old) if old else 0
+        if count == 0:
+            return f"error: not changed, the old text was not found in {path}; copy it exactly from the file"
+        if count > 1:
+            return f"error: not changed, the old text appears {count} times in {path}; include more lines"
+        return await self._save(path, content.replace(old, new, 1))
+
+    async def _save(self, path: str, code: str) -> str:
+        """Write a changed file through the workspace after checking that it parses.
+
+        Args:
+            path: one of the allowed files.
+            code: its complete new content.
 
         Returns:
             A short confirmation, or the syntax error (nothing is written then).
         """
-        code = keep_header(strip_fences(content), self.files[path])
         problem = syntax_problem(code)
         if problem:
             return f"error: not written, {problem}"
@@ -262,6 +308,13 @@ async def repair(run_id: str, failures: list[TestFailure], paths: list[str], use
                 raise ToolError(f"{AGENT}: {exc}") from exc
             usage = usage + reply.usage
             calls = reply.tool_calls or text_tool_calls(reply.text)
+            if not calls and looks_like_tool_call(reply.text):
+                # A tool call cut off at the token cap (usually a whole file): say so and go on. It
+                # uses up one tool call, so the loop stays bounded.
+                used += 1
+                history.append({"role": "assistant", "content": reply.text[:300] + " …(cut off)"})
+                history.append({"role": "user", "content": CUT_OFF_HINT})
+                continue
             if not calls:
                 break  # the model says it is done
             calls = calls[:limit - used]
