@@ -125,6 +125,45 @@ Still 0 tests passing, for two new reasons:
   `# ... (rest of the function remains the same)` placeholder, deleting 2 of its 3 functions. The
   file parsed, so it was accepted. **Fix (P3):** refuse a write that removes existing definitions.
 
+### Demo mode on main, after #10 and #12 were merged (run 3, 2026-11-22)
+Same command. 3 modules (`log_parser`, `rules`, `cli`).
+
+| Stage | Run 1 s | Run 2 s | Run 3 s | Run 3 calls | Run 3 prompt tok | Run 3 output tok |
+|---|---|---|---|---|---|---|
+| requirements | 83 | 68 | 78 | 4 | 2,807 | 1,098 |
+| architect | 61 | 18 | 18 | 1 | 1,115 | 251 |
+| coder | 176 | 133 | 123 | 3 | 1,718 | 2,265 |
+| tester | 625 | 257 | 246 | 3 | 1,487 | 4,706 |
+| debugger | 498 | 355 | 268 | 15 | 47,927 | 2,558 |
+| **Total** | **1,449** | **835** | **737 (~12 min)** | **26** | **55,054** | **10,878** |
+
+| Tests (passed / failed / errors) | Run 1 | Run 2 | Run 3 |
+|---|---|---|---|
+| initial | 0 / 0 / 3 | 0 / 0 / 3 | **3 / 18 / 0** |
+| after 2 repair rounds | 0 / 0 / 3 (re-counted: 0 / 7 / 3) | 0 / 0 / 2 | 3 / 18 / 0 |
+| app (`scan auth.log`) exit code | 1 | 1 | 2 |
+
+Runs 1 and 2 used the runner that stopped at the first collection error, so their failed counts are
+too low; run 1's final state was re-counted with the fixed runner.
+
+No circular imports and no import errors: every test file now runs. The repair rounds still changed
+nothing, for three reasons:
+- **The agents do not agree on dict keys.** Events and alerts are plain dicts, and the plan lists only
+  function signatures. The `rules` coder wrote alerts with `alert_level`, its tester read `severity`;
+  `rules` read `event_type`, `log_parser` wrote `type` (the app's `KeyError`). FR1 names the event
+  fields, but the `rules` agents see only FR2. **Proposed fix:** the architect writes the shared
+  record shapes once (e.g. `event: type, user, src_ip, timestamp`) and the coder and tester get them.
+  This is a schema change, so both owners agree on it first.
+- **The debugger's text tool calls were invalid JSON.** Re-running one round with every reply logged:
+  4 of 4 calls failed to parse. The first was a sensible whole-file fix (535 tokens, under the 2048
+  cap), rejected only because `llama3.1:8b` escaped `'` as `\'`, which JSON does not allow. The
+  agent then treated it as cut off and told the model not to send whole files, and the model's small
+  `replace_in_file` calls were malformed too. **Fix (P3):** accept `\'`, and say "cut off" only when
+  the reply reached the token cap.
+- **The test runner sent the debugger only 10 failures in total**, in file order: none of
+  `test_rules.py`'s 8, and 2 of `test_log_parser.py`'s 6. **Fixed:** at most 3 failures per test
+  file, so every failing file is repaired, with a shorter debugger prompt.
+
 ## 3. Full pipeline timing
 To do once P2 and P3 are merged: one cache-off CyberDefender run and one demo-mode run, with time
 and tokens per stage from `result.json` (`stage_seconds`, `usage_by_agent`).
