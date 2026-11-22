@@ -186,7 +186,9 @@ def run_pytest(run_id: str, test_ids: list[str] | None = None, timeout_s: int = 
         ini.write_text(RUN_PYTEST_INI, encoding="utf-8")
     with tempfile.TemporaryDirectory() as tmp:
         xml_path = Path(tmp) / "report.xml"
-        cmd = [sys.executable, "-m", "pytest", "-q", f"--junitxml={xml_path}", *(test_ids or [])]
+        # --continue-on-collection-errors: one test file that cannot import must not hide the others' results
+        cmd = [sys.executable, "-m", "pytest", "-q", "--continue-on-collection-errors", f"--junitxml={xml_path}",
+               *(test_ids or [])]
         try:
             proc = subprocess.run(cmd, cwd=root, env=_child_env(), capture_output=True, text=True,
                                   timeout=timeout_s)

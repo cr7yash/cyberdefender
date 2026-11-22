@@ -87,6 +87,13 @@ def test_import_error_counts_as_error_with_module_node_id():
     assert broken and "missing" in broken[0].message
 
 
+def test_a_broken_test_file_does_not_hide_the_other_files_results():
+    """pytest stops at a collection error by default; the runner must still run and count the rest."""
+    _project(extra={"tests/test_broken.py": "from demo.missing import nothing\n"})
+    report = tr.run_pytest("r1")
+    assert (report.passed, report.failed, report.errors) == (2, 1, 1)
+
+
 def test_collection_errors_keep_only_run_frames_and_relative_paths():
     """Library frames (pytest, importlib) are hidden; the run's frames, the E lines and short paths stay."""
     root = _project(extra={"demo/bad.py": "def f() -> Set[str]:\n    return set()\n",
