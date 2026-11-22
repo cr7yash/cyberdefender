@@ -25,8 +25,8 @@ max_tokens:
   requirements: 4096    # a verbatim FR1-FR11 spec is 3k+ tokens (1536 and 3072 both cut it off); see docs/results.md
   architect: 2048
   coder: 2048
-  tester: 2048
-  debugger: 1024
+  tester: 3072         # 2048 cut off 2 of 4 test files in the first real demo run (docs/results.md)
+  debugger: 2048       # 1024 cut off whole-file write_file calls; prompt (~3k) + 2048 stays inside num_ctx
 
 pipeline:
   max_repair_rounds: 2

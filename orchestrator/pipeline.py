@@ -6,12 +6,14 @@
 
 1. ``requirements.analyze``  -> Spec (demo mode sends only the chosen FR sections)
 2. ``architect.design``      -> ArchitecturePlan
-3. per module: ``coder.write_module`` and ``tester.write_tests`` (the agents save files themselves
-   through the workspace server). Each coder gets only its module's features plus every module's
-   signatures; each tester gets only its module's acceptance criteria.
+3. per module, CLI last: ``coder.write_module`` and ``tester.write_tests`` (the agents save files
+   themselves through the workspace server). Each coder gets only its module's features plus the
+   signatures of the modules before it (so imports cannot form a cycle); each tester gets only its
+   module's acceptance criteria.
 4. ``test_runner.run_pytest``
 5. repair loop, at most ``pipeline.max_repair_rounds``: one ``debugger.fix`` per failing test file,
-   given only that file's failures and the two files involved (the test and its module), then a full
+   given only that file's failures and the files involved (the test, its module, and the run module
+   where the traceback ends, if that is another one), then a full
    re-run. The report after every run is kept in ``RunResult.test_rounds``.
 6. ``test_runner.run_app`` with a sample command, to show the generated code runs.
 7. ``workspace.list_files`` and ``workspace.zip_project``.
@@ -63,9 +65,11 @@ ProgressFn = Callable[[str, str], None]
 
 PIPELINE_SERVERS = ["workspace", "test_runner", "requirements", "architect", "coder", "tester", "debugger"]
 SAMPLES_TARGET = "inputs/samples"  # where sample files are copied inside the run folder
+MAX_DEBUG_FILES = 3  # test file + its module + one more run file named in the traceback
 
 _FR_HEADING = re.compile(r"^#{1,6}\s*(FR\d+)\b", re.IGNORECASE)
 _ANY_HEADING = re.compile(r"^#{1,6}\s")
+_PY_PATH = re.compile(r"[\w./-]+\.py")
 
 
 def new_run_id() -> str:
@@ -183,6 +187,8 @@ class _Run:
         try:
             data = await mcp.call(stage, tool, {**args, "use_cache": self.use_cache})
         except MCPToolError as exc:
+            if exc.usage is not None:  # calls the agent made before giving up still count
+                self.usage.add(stage, exc.usage)
             self.result.errors.append(f"{stage}: {exc}")
             self.progress(stage, f"failed: {exc}")
             return None
@@ -278,8 +284,11 @@ async def _plan_and_build(run: _Run, mcp: MCPClient, description: str, requireme
     plan = run.result.plan = ArchitecturePlan.model_validate(plan_data)
     run.progress("architect", f"{len(plan.modules)} modules planned, entry point {plan.entry_point}")
 
-    interfaces = json.dumps([{"path": m.path, "functions": m.functions} for m in plan.modules])
+    # Build in the architect's order with the CLI last, and show each coder only the modules before it,
+    # so a module can import only lower ones: no circular imports (the first real run had two cycles).
+    plan.modules.sort(key=lambda m: m.path == plan.entry_point)
     for i, module in enumerate(plan.modules, start=1):
+        interfaces = json.dumps([{"path": m.path, "functions": m.functions} for m in plan.modules[:i - 1]])
         features = _features_for(spec, module.features)
         criteria = [ac for f in features for ac in f["acceptance_criteria"]]
         module_json = module.model_dump_json()
@@ -319,6 +328,32 @@ def _failure_groups(run: _Run, report: TestReport) -> dict[str, list[TestFailure
     return groups
 
 
+def _debug_files(run: _Run, test_file: str, failures: list[TestFailure]) -> list[str]:
+    """Choose the files the debugger may read and change for one failing test file.
+
+    The test file and its module come first. If a traceback ends in another generated module (e.g.
+    the test imports the CLI, which imports a module with a NameError), that module is added too,
+    since the bug is there. Only files of this run are ever named.
+
+    Args:
+        run: the run's state (knows the plan's modules and the test files).
+        test_file: the failing test file.
+        failures: its failures (their messages hold the tracebacks).
+
+    Returns:
+        At most MAX_DEBUG_FILES run-relative paths.
+    """
+    files = [test_file, run.test_to_module[test_file]]
+    known = set(run.test_to_module) | {m.path for m in (run.result.plan.modules if run.result.plan else [])}
+    named = [p.removeprefix("./") for f in failures for p in _PY_PATH.findall(f.message)]
+    for path in reversed(named):  # the deepest frame comes last in a traceback
+        if len(files) >= MAX_DEBUG_FILES:
+            break
+        if path in known and path not in files:
+            files.append(path)
+    return files
+
+
 async def _repair(run: _Run, mcp: MCPClient, max_rounds: int) -> None:
     """Debug failing tests for up to ``max_rounds`` rounds, re-running the full suite after each.
 
@@ -336,7 +371,7 @@ async def _repair(run: _Run, mcp: MCPClient, max_rounds: int) -> None:
             run.progress("debugger", "Remaining failures point at no generated test file; nothing to repair")
             return
         for test_file, failures in groups.items():
-            files = [test_file, run.test_to_module[test_file]]
+            files = _debug_files(run, test_file, failures)
             run.progress("debugger", f"Round {round_no}/{max_rounds}: fixing {len(failures)} failure(s) in {test_file}")
             fixed = await run.agent(mcp, "debugger", "fix", {
                 "run_id": run.result.run_id,

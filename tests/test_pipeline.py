@@ -7,8 +7,10 @@ import json
 import pytest
 
 from common.llm_client import FAKE_ENV
-from common.schemas import RunResult, TestFailure, TestReport
+from common.mcp_client import MCPToolError
+from common.schemas import ArchitecturePlan, RunResult, TestFailure, TestReport, Usage
 from orchestrator.pipeline import (
+    _debug_files,
     _failure_groups,
     _plan_and_build,
     _repair,
@@ -131,17 +133,49 @@ class _RecordingMCP:
         return self.test_reports.pop(0) if len(self.test_reports) > 1 else self.test_reports[0]
 
 
-def test_each_coder_and_tester_gets_only_its_slice_and_every_signature():
-    """Per-module context (token-efficiency rule): own features/criteria only, all signatures."""
+def test_each_coder_and_tester_gets_only_its_slice_and_earlier_signatures():
+    """Per-module context: own features/criteria only, and only the signatures of earlier modules."""
     mcp = _RecordingMCP()
     asyncio.run(_plan_and_build(_Run("r", None, use_cache=False), mcp, "d", "r"))
     coder_args = [a for s, t, a in mcp.calls if t == "write_module"]
     tester_args = [a for s, t, a in mcp.calls if t == "write_tests"]
     assert [[f["id"] for f in json.loads(a["spec_slice_json"])] for a in coder_args] == [["FR1"], ["FR2"]]
     assert [[c["id"] for c in json.loads(a["acceptance_criteria_json"])] for a in tester_args] == [["FR1-AC1"], ["FR2-AC1"]]
-    every = [{"path": m["path"], "functions": m["functions"]} for m in PLAN["modules"]]
-    assert all(json.loads(a["interfaces_json"]) == every for a in coder_args)
+    first = {"path": PLAN["modules"][0]["path"], "functions": PLAN["modules"][0]["functions"]}
+    assert [json.loads(a["interfaces_json"]) for a in coder_args] == [[], [first]]
     assert all(a["use_cache"] is False for s, t, a in mcp.calls if s in STUBS)
+
+
+def test_cli_is_written_last_and_sees_every_other_module():
+    """The entry point is moved to the end of the build order, whatever the architect's order was."""
+    cli_first = {"entry_point": "demo/cli.py", "modules": [
+        {"path": "demo/cli.py", "purpose": "cli", "functions": ["main() -> int"], "features": []}, *PLAN["modules"]]}
+
+    class _CliFirstMCP(_RecordingMCP):
+        """Recording MCP whose architect lists the CLI first."""
+
+        async def call(self, server, tool, args):
+            """Answer design with the CLI-first plan, everything else as usual.
+
+            Args:
+                server: server short name.
+                tool: tool name.
+                args: tool arguments.
+
+            Returns:
+                The canned result.
+            """
+            if tool == "design":
+                self.calls.append((server, tool, args))
+                return {"result": cli_first, "usage": {"calls": 1}}
+            return await super().call(server, tool, args)
+
+    mcp = _CliFirstMCP()
+    asyncio.run(_plan_and_build(_Run("r", None, use_cache=False), mcp, "d", "r"))
+    coder_args = [a for s, t, a in mcp.calls if t == "write_module"]
+    order = [json.loads(a["module_plan_json"])["path"] for a in coder_args]
+    assert order == ["demo/calc.py", "demo/greet.py", "demo/cli.py"]
+    assert [m["path"] for m in json.loads(coder_args[-1]["interfaces_json"])] == ["demo/calc.py", "demo/greet.py"]
 
 
 def test_debugger_gets_only_one_files_failures_and_the_two_files_involved():
@@ -162,6 +196,25 @@ def test_debugger_gets_only_one_files_failures_and_the_two_files_involved():
     assert len(run.result.test_rounds) == 2  # one repair round, then everything passed
 
 
+def test_debugger_also_gets_the_module_where_the_traceback_ends():
+    """The real-run case: test_cli imports cli -> rules -> blocklist, and the NameError is in blocklist."""
+    run = _Run("r", None, use_cache=True)
+    run.result.plan = ArchitecturePlan.model_validate({"entry_point": "pkg/cli.py", "modules": [
+        {"path": p, "purpose": "x", "functions": ["f() -> None"]}
+        for p in ["pkg/cli.py", "pkg/rules.py", "pkg/blocklist.py"]]})
+    run.test_to_module = {"tests/test_cli.py": "pkg/cli.py"}
+    message = ("tests/test_cli.py:5: in <module>\n    from pkg.cli import main\n"
+               "pkg/cli.py:7: in <module>\n    from pkg.rules import r\n"
+               "pkg/rules.py:5: in <module>\n    from pkg.blocklist import load\n"
+               "pkg/blocklist.py:3: in <module>\n    def load(p: str) -> Set[str]:\n"
+               "E   NameError: name 'Set' is not defined\n/usr/lib/python3.13/ast.py:54: in parse")
+    failures = [TestFailure(test="tests/test_cli.py", message=message)]
+    assert _debug_files(run, "tests/test_cli.py", failures) == ["tests/test_cli.py", "pkg/cli.py", "pkg/blocklist.py"]
+    # nothing extra when the traceback stays in the two files, and never more than MAX_DEBUG_FILES
+    plain = [TestFailure(test="tests/test_cli.py::t", message="pkg/cli.py:3: AssertionError")]
+    assert _debug_files(run, "tests/test_cli.py", plain) == ["tests/test_cli.py", "pkg/cli.py"]
+
+
 def test_failures_without_a_generated_test_file_are_not_sent_to_the_debugger():
     """Timeouts and collection problems have no file to fix, so no debugger call is made for them."""
     run = _Run("r", None, use_cache=True)
@@ -177,6 +230,30 @@ def test_failed_module_is_recorded_and_the_run_continues(tmp_path, monkeypatch, 
     assert "demo/calc.py" in result.files and "demo/greet.py" not in result.files
     assert result.usage_by_agent["coder"].calls == 1  # the failed call's usage never came back
     assert result.test_report.errors >= 1  # tests/test_greet.py cannot import demo.greet
+
+
+def test_usage_of_an_agent_that_gives_up_is_still_counted():
+    """An agent_error() carries the calls made before failing; the pipeline adds them to that agent."""
+    class _FailingMCP:
+        """MCP stand-in whose every call fails like an agent that gave up after its retry."""
+
+        async def call(self, server, tool, args):
+            """Fail with usage attached.
+
+            Args:
+                server: server short name.
+                tool: tool name.
+                args: tool arguments.
+
+            Raises:
+                MCPToolError: always.
+            """
+            raise MCPToolError(f"{server}.{tool}: no valid JSON", Usage(calls=2, prompt_tokens=40))
+
+    run = _Run("r", None, use_cache=True)
+    assert asyncio.run(run.agent(_FailingMCP(), "architect", "design", {})) is None
+    assert run.usage.by_agent()["architect"] == Usage(calls=2, prompt_tokens=40)
+    assert run.result.errors == ["architect: architect.design: no valid JSON"]
 
 
 def test_failed_requirements_step_stops_early_but_still_reports(tmp_path, monkeypatch, output_dir):

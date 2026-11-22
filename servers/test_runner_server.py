@@ -9,6 +9,7 @@ are trimmed so they stay cheap when fed back to the debugger's LLM.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -79,6 +80,41 @@ def _node_id(root: Path, classname: str, name: str) -> str:
     return f"{classname}::{name}"
 
 
+_FRAME_HEADER = re.compile(r"^(\S.*?):\d+: in \S+$")
+
+
+def _clean_traceback(text: str, root: Path) -> str:
+    """Drop traceback frames from outside the run (pytest, importlib, the stdlib) and shorten paths.
+
+    A collection error is mostly pytest's own import machinery; only the run's frames and the
+    ``E`` lines help the debugger. Frames are pytest's ``path:line: in name`` header plus the
+    indented lines under it.
+
+    Args:
+        text: a pytest failure or error text.
+        root: run folder (its absolute path is replaced by nothing, so paths read ``pkg/mod.py``).
+
+    Returns:
+        The text without library frames, with a note saying how many were hidden.
+    """
+    text = text.replace(f"{root.resolve()}/", "").replace(f"{root}/", "")
+    kept: list[str] = []
+    hidden = 0
+    skipping = False
+    for line in text.splitlines():
+        header = _FRAME_HEADER.match(line)
+        if header:
+            path = header.group(1)
+            skipping = path.startswith(("/", "..", "<")) or "site-packages/" in path
+            hidden += skipping
+        elif not line.startswith((" ", "\t")) or line.startswith("E "):
+            skipping = False
+        if not skipping:
+            kept.append(line)
+    note = [f"({hidden} library frames hidden)"] if hidden else []
+    return "\n".join(note + kept)
+
+
 def _parse_junit(xml_path: Path, root: Path) -> TestReport:
     """Turn a pytest JUnit XML report into a TestReport.
 
@@ -102,7 +138,7 @@ def _parse_junit(xml_path: Path, root: Path) -> TestReport:
             problem = case.find("error")
         if problem is None or len(failures) >= MAX_FAILURES:
             continue
-        message = (problem.text or "") or problem.get("message", "")
+        message = _clean_traceback((problem.text or "") or problem.get("message", ""), root)
         failures.append(TestFailure(test=_node_id(root, case.get("classname", ""), case.get("name", "")),
                                     message=_tail(message, MAX_MESSAGE_CHARS)))
     return TestReport(passed=max(total - failed - errors - skipped, 0), failed=failed, errors=errors,
@@ -150,7 +186,9 @@ def run_pytest(run_id: str, test_ids: list[str] | None = None, timeout_s: int = 
         ini.write_text(RUN_PYTEST_INI, encoding="utf-8")
     with tempfile.TemporaryDirectory() as tmp:
         xml_path = Path(tmp) / "report.xml"
-        cmd = [sys.executable, "-m", "pytest", "-q", f"--junitxml={xml_path}", *(test_ids or [])]
+        # --continue-on-collection-errors: one test file that cannot import must not hide the others' results
+        cmd = [sys.executable, "-m", "pytest", "-q", "--continue-on-collection-errors", f"--junitxml={xml_path}",
+               *(test_ids or [])]
         try:
             proc = subprocess.run(cmd, cwd=root, env=_child_env(), capture_output=True, text=True,
                                   timeout=timeout_s)
