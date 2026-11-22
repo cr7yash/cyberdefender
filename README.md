@@ -200,13 +200,14 @@ three parts, and the order is chosen so nothing depends on the model being fast.
 **Before the demo (same day)**
 1. `ollama serve`, then load both models once so the first call is not slow.
 2. In the UI, run the exact demo input (CyberDefender example, the chosen FRs) with **Use cache on**.
-   This fills the cache.
+   This fills the cache (about 17 minutes for 3 FRs). Then run it once more and check that it takes
+   seconds and shows 0 LLM calls. Any change to the inputs, the FRs, a prompt or a model misses the cache.
 3. Check that `output/sample_run` opens under **Past runs**.
 
 **During the demo**
 | Step | What we show | Time | Who |
 |---|---|---|---|
-| 1 | Load the example, pick the FRs, **Generate** with the cache on. Every stage runs for real over MCP; LLM answers come from the cache, tests and the app run for real. | about 1 min | Praharsha |
+| 1 | Load the example, pick the FRs, **Generate** with the cache on. Every stage runs for real over MCP; LLM answers come from the cache, tests and the app run for real. Measured: 10 s, 0 LLM calls, 31 cache hits. | 1 min with talking | Praharsha |
 | 2 | Code and Tests tabs: the generated header and docstrings, test names that carry AC IDs. | 1 min | Praharsha |
 | 3 | Test Results per repair round, then Run App. | 1 min | Praharsha |
 | 4 | Agent Trace: orchestrator → agent calls and agent → tool calls, with latency. MCP calls per server. | 1 min | Yash |
