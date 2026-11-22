@@ -7,7 +7,7 @@ import json
 import pytest
 
 from agents.codegen import HEADER
-from agents.debugger_agent import keep_header, repair, text_tool_calls
+from agents.debugger_agent import CUT_OFF_HINT, keep_header, repair, text_tool_calls
 from common.llm_client import FAKE_ENV
 from common.mcp_client import MCPClient
 from common.schemas import DebugResult, TestFailure
@@ -160,3 +160,59 @@ def test_fix_tool_over_mcp(tmp_path, monkeypatch, run_folder):
     result = DebugResult.model_validate(data["result"])
     assert result.tests_pass is True and data["usage"]["calls"] == 2
     assert {(e["caller"], e["tool"]) for e in data["trace"]} >= {("debugger", "write_file"), ("debugger", "run_pytest")}
+
+
+CUT_OFF_CALL = ('{"name": "write_file", "parameters": {"path": "demo/greet.py", "content": '
+                '"def greet(name):\\n    \\"\\"\\"Greet someone.\\"\\"\\"\\n    return \'Hi')
+
+
+def test_replace_in_file_makes_a_small_fix(fake_llm, run_folder):
+    """A one-line edit fixes the module, keeps the rest of the file, and the tests pass."""
+    fake_llm({"debugger": [_call("replace_in_file", path=MODULE, old="'Hello ' + name", new="'Hi ' + name"),
+                           _call("run_pytest")]})
+    result, usage, trace = _repair()
+    assert result.tests_pass is True and usage.calls == 2
+    saved = (run_folder / MODULE).read_text()
+    assert saved == BUGGY.replace("'Hello ' + name", "'Hi ' + name")
+    assert ("workspace", "write_file") in [(e.server, e.tool) for e in trace]
+
+
+def test_replace_in_file_refuses_missing_or_repeated_text(fake_llm, run_folder):
+    """Text that is not in the file, or appears twice, is refused with a reason; nothing is written."""
+    fake = fake_llm({"debugger": [_call("replace_in_file", path=MODULE, old="return 'Bye'", new="x"),
+                                  _call("replace_in_file", path=TEST, old="greet", new="hello"), "done"]})
+    result, _, _ = _repair()
+    assert result.changed_files == [] and (run_folder / MODULE).read_text() == BUGGY
+    replies = [m["content"] for m in fake.requests[2]["messages"] if m["role"] == "tool"]
+    assert replies[0].startswith("error: not changed, the old text was not found")
+    assert f"appears {TEST_CODE.count('greet')} times" in replies[1]
+
+
+def test_cut_off_tool_call_gets_a_hint_and_the_loop_goes_on(fake_llm, run_folder):
+    """Yash's case: a whole-file call cut off at the cap is answered with a hint, and the next edit lands."""
+    fake = fake_llm({"debugger": [CUT_OFF_CALL,
+                                  _call("replace_in_file", path=MODULE, old="'Hello '", new="'Hi '"),
+                                  _call("run_pytest")]})
+    result, usage, _ = _repair()
+    assert result.tests_pass is True and usage.calls == 3
+    second = fake.requests[1]["messages"]
+    assert second[-1] == {"role": "user", "content": CUT_OFF_HINT}
+    assert second[-2]["content"].endswith("…(cut off)") and len(second[-2]["content"]) < 320
+
+
+def test_repeated_cut_off_calls_stop_at_the_limit(fake_llm, run_folder):
+    """A model that keeps sending cut-off calls is stopped after max_tool_calls, every step counted."""
+    fake_llm({"debugger": [CUT_OFF_CALL]})
+    result, usage, _ = _repair(max_tool_calls=3)
+    assert result.tests_pass is False and result.changed_files == [] and usage.calls == 3
+
+
+def test_a_third_file_from_the_traceback_can_be_fixed(fake_llm, run_folder):
+    """When the pipeline passes the module where the traceback ends, the debugger may edit it too."""
+    (run_folder / "demo" / "words.py").write_text("WORD = 'Hello '\n")
+    (run_folder / MODULE).write_text(BUGGY.replace("'Hello ' + name", "WORD + name").replace(
+        "def greet", "from demo.words import WORD\n\n\ndef greet"))
+    fake_llm({"debugger": [_call("replace_in_file", path="demo/words.py", old="'Hello '", new="'Hi '"),
+                           _call("run_pytest")]})
+    result, _, _ = asyncio.run(repair("run1", FAILURES, [TEST, MODULE, "demo/words.py"], use_cache=False))
+    assert result.tests_pass is True and [f.path for f in result.changed_files] == ["demo/words.py"]
