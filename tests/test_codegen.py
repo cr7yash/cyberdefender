@@ -1,0 +1,90 @@
+# Author: Praharsha Nelaturi (94725656)
+# File: tests/test_codegen.py — tests for the shared code-generation helpers
+"""Tests for agents/codegen.py. No Ollama needed."""
+import ast
+
+from agents.codegen import (
+    HEADER,
+    add_missing_docstrings,
+    defined_names,
+    finish_file,
+    generate_python,
+    missing_docstrings,
+    signature_name,
+    strip_fences,
+    syntax_problem,
+)
+
+SOURCE = '''import os
+
+
+class Vault:
+    def add(self, name):
+        return name
+
+
+def helper(a,
+           b):
+    # keep this comment
+    return a + b
+'''
+
+
+def test_strip_fences_takes_the_longest_block():
+    """Text around fences is dropped and a short usage example loses to the real file."""
+    reply = f"Here it is:\n```python\n{SOURCE}```\nExample:\n```python\nhelper(1, 2)\n```"
+    assert strip_fences(reply) == SOURCE
+
+
+def test_strip_fences_without_fences_and_with_an_unclosed_fence():
+    """Plain code stays as is; an unclosed opening fence is removed."""
+    assert strip_fences(SOURCE) == SOURCE
+    assert strip_fences("```python\nx = 1\n") == "x = 1\n"
+
+
+def test_syntax_problem_names_the_line():
+    """Broken code is described with its line number; valid code gives ''."""
+    assert syntax_problem(SOURCE) == ""
+    assert syntax_problem("x = 1\ndef f(:\n").startswith("SyntaxError on line 2")
+
+
+def test_missing_docstrings_are_added_without_breaking_code():
+    """Every function, method and class gets a docstring; the code still parses and runs."""
+    fixed = add_missing_docstrings(SOURCE)
+    assert missing_docstrings(fixed) == []
+    assert ast.get_docstring(ast.parse(fixed).body[2]) == "Helper."
+    scope = {}
+    exec(compile(fixed, "fixed.py", "exec"), scope)
+    assert scope["helper"](2, 3) == 5 and scope["Vault"]().add("x") == "x"
+
+
+def test_finish_file_puts_one_header_first():
+    """The header and File line come first, and a header the model already wrote is not doubled."""
+    done = finish_file(f"{HEADER}\n\n{SOURCE}", "pkg/vault.py", "encrypted vault")
+    lines = done.splitlines()
+    assert lines[0] == HEADER and lines[1] == "# File: pkg/vault.py — encrypted vault"
+    assert done.count(HEADER) == 1
+    assert missing_docstrings(done) == []
+
+
+def test_names_from_code_and_signatures():
+    """Top-level definitions and planned signature names line up."""
+    assert defined_names(SOURCE) == {"Vault", "helper"}
+    assert signature_name("helper(a: int, b: int) -> int") == "helper"
+    assert signature_name("class Vault(path: str)") == "Vault"
+    assert signature_name("def Vault.add(self, name: str) -> str") == "Vault"
+
+
+def test_generate_python_retries_a_syntax_error(fake_llm):
+    """A reply that does not parse is sent back once with the error; both calls count."""
+    fake = fake_llm({"coder": ["```python\ndef f(:\n```", f"```python\n{SOURCE}```"]})
+    code, usage = generate_python("sys", "write it", "coder", lambda code: [])
+    assert code == SOURCE and usage.calls == 2
+    assert "SyntaxError on line 1" in fake.requests[1]["messages"][-1]["content"]
+
+
+def test_generate_python_returns_the_last_attempt_when_problems_remain(fake_llm):
+    """After the retry the code is returned anyway, so tests and the debugger can work on it."""
+    fake_llm({"coder": [f"```python\n{SOURCE}```"]})
+    code, usage = generate_python("sys", "write it", "coder", lambda code: ["missing planned definitions"])
+    assert code == SOURCE and usage.calls == 2
