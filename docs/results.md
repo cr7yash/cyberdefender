@@ -76,6 +76,9 @@ total tokens (option 3).
 | **Total** | **1,449 (~24 min)** | **27** | **46,561** | **22,577** |
 
 Tests: 0 passed / 3 errors in the initial run and after both repair rounds. The app exited with 1.
+(Correction: pytest stops at the first collection error, so the test runner also hid the 7 tests of
+the one test file that did import. Re-run with `--continue-on-collection-errors`, the first run is
+7 failed, 3 errors. The runner now always passes that flag.)
 
 Why it failed, and what changes:
 - **Tester cut off at 2048 tokens:** 2 of 4 test files stop mid-string (SyntaxError). Tester cap
@@ -95,6 +98,32 @@ Why it failed, and what changes:
 **For the demo:** even 3 FRs took 24 minutes, far over the 4–6 minute estimate in §1. The tester
 and the debugger use 78% of the time. The live demo will need a warm cache or a recorded
 `output/sample_run/`. We re-measure after the fixes.
+
+### Demo mode again, after the first round of fixes (#10 updated, #12)
+Same command, all real agents (architect as merged in #9, no patching). 3 modules.
+
+| Stage | Run 1 s | Run 2 s | Run 2 calls | Run 2 prompt tok | Run 2 output tok |
+|---|---|---|---|---|---|
+| requirements | 83 | 68 | 4 | 2,807 | 1,068 |
+| architect | 61 | 18 | 1 | 1,083 | 245 |
+| coder | 176 | 133 | 4 | 2,461 | 2,417 |
+| tester | 625 | **257** | 3 | 1,482 | 4,838 |
+| debugger | 498 | 355 | 17 | 52,350 | 3,159 |
+| **Total** | **1,449** | **835 (~14 min)** | **29** | **60,183** | **11,727** |
+
+What improved: the architect produced a valid plan on its first call; no test file was cut off (the
+tester's output fell from 10,880 to 4,838 tokens); the debugger now edits files (6 of 6 calls
+changed a file; run 1: 1 of 6). 42% less wall time.
+
+Still 0 tests passing, for two new reasons:
+- **Circular imports.** Every coder saw every other module's signatures and imported them:
+  `log_parser` imported `alert_engine` and even `cli`, and `alert_engine` imported `log_parser`.
+  Every test file failed with "partially initialized module". **Fix (pipeline):** modules are built
+  in plan order with the CLI last, and each coder sees only the modules before it, so a cycle
+  cannot be written.
+- **The debugger wiped a module.** It rewrote `alert_engine.py` with `write_file` and a
+  `# ... (rest of the function remains the same)` placeholder, deleting 2 of its 3 functions. The
+  file parsed, so it was accepted. **Fix (P3):** refuse a write that removes existing definitions.
 
 ## 3. Full pipeline timing
 To do once P2 and P3 are merged: one cache-off CyberDefender run and one demo-mode run, with time
