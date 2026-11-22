@@ -21,7 +21,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import ValidationError
 
 from agents.llm_json import ReplyInvalid, ask_json
-from common.schemas import AgentResult, ArchitecturePlan, Spec, Usage
+from common.schemas import AgentResult, ArchitecturePlan, ModulePlan, Spec, Usage
 
 AGENT = "architect"
 MAX_MODULES = 12  # 11 CyberDefender FRs plus a CLI; 8 made the real model drop FR9-FR11
@@ -153,6 +153,35 @@ def plan_problems(plan: ArchitecturePlan, spec: Spec) -> list[str]:
     return problems
 
 
+MAIN_SIGNATURE = "main(argv: list[str] | None = None) -> int"
+
+
+def repair_entry_point(plan: ArchitecturePlan, pkg: str) -> None:
+    """Make the entry point a planned module with ``main``, fixing it in code instead of retrying.
+
+    The real model often names an entry point it did not plan, or forgets the CLI module. In order:
+    the module that has a ``main(`` signature becomes the entry point (``cli.py`` preferred); else an
+    existing ``<pkg>/cli.py`` gets ``main``; else a ``<pkg>/cli.py`` module with ``main`` is added.
+
+    Args:
+        plan: the cleaned plan (changed in place).
+        pkg: the package name, e.g. ``cyberdefender``.
+    """
+    with_main = [m for m in plan.modules if any(f.startswith("main(") for f in m.functions)]
+    if with_main:
+        chosen = next((m for m in with_main if m.path == plan.entry_point), None) \
+            or next((m for m in with_main if m.path.endswith("/cli.py")), with_main[0])
+        plan.entry_point = chosen.path
+        return
+    cli_path = f"{pkg}/cli.py"
+    cli = next((m for m in plan.modules if m.path == cli_path), None)
+    if cli is None:
+        cli = ModulePlan(path=cli_path, purpose="argparse CLI", functions=[], features=[])
+        plan.modules.append(cli)
+    cli.functions.append(MAIN_SIGNATURE)
+    plan.entry_point = cli_path
+
+
 def _check_plan(spec: Spec) -> Any:
     """Build the validator for one design reply.
 
@@ -174,12 +203,15 @@ def _check_plan(spec: Spec) -> Any:
         Raises:
             ReplyInvalid: listing every rule the plan breaks.
         """
+        if isinstance(data, dict):
+            data.setdefault("entry_point", "")  # repaired below, so a missing one is not an error
         plan = ArchitecturePlan.model_validate(data)
         plan.entry_point = _clean_path(plan.entry_point)
         for module in plan.modules:
             module.path = _clean_path(module.path)
             module.functions = [s for s in (_clean_signature(f) for f in module.functions) if s]
             module.features = [f.strip().upper() for f in module.features]
+        repair_entry_point(plan, package_name(spec))
         problems = plan_problems(plan, spec)
         if problems:
             raise ReplyInvalid("; ".join(problems))

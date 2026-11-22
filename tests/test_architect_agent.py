@@ -68,8 +68,6 @@ def test_signatures_and_paths_are_cleaned(fake_llm):
 
 
 @pytest.mark.parametrize("bad, reason", [
-    (_with(entry_point="demo/main.py"), "must also be one of the modules"),
-    (_with(modules=PLAN["modules"][:2] + [{**PLAN["modules"][2], "functions": ["run() -> None"]}]), "needs main("),
     (_with(modules=[PLAN["modules"][0], {**PLAN["modules"][2], "features": ["FR1"]}]), "['FR2'] are not assigned"),
     (_with(modules=PLAN["modules"] + [{"path": "tests/test_calc.py", "purpose": "t", "functions": ["x() -> None"]}]),
      "do not plan test files"),
@@ -91,8 +89,8 @@ def test_rule_breaking_plan_is_retried_with_the_reason(fake_llm, bad, reason):
 
 def test_plan_that_stays_broken_raises_tool_error(fake_llm):
     """Two broken plans end the tool with a ToolError that names the rule."""
-    fake_llm({"architect": [{"text": _with(entry_point="demo/main.py")}]})
-    with pytest.raises(ToolError, match="entry_point demo/main.py"):
+    fake_llm({"architect": [{"text": _with(modules=[PLAN["modules"][0], {**PLAN["modules"][2], "features": []}])}]})
+    with pytest.raises(ToolError, match=r"features \['FR2'\] are not assigned"):
         build_plan(SPEC)
 
 
