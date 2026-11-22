@@ -59,6 +59,22 @@ def test_tool_error_raises_and_is_traced():
     assert mcp.trace.events[0].error and "bad path" in mcp.trace.events[0].error
 
 
+def test_agent_error_usage_is_counted_and_stripped_from_the_message():
+    """Usage sent with agent_error() reaches the caller and the trace; the message stays readable."""
+    async def scenario():
+        """Call the giving-up tool; return the client and the raised error."""
+        async with MCPClient(FAKE, caller="orchestrator") as mcp:
+            with pytest.raises(MCPToolError) as err:
+                await mcp.call("fake", "give_up", {})
+        return mcp, err.value
+
+    mcp, error = asyncio.run(scenario())
+    assert str(error).endswith("fake: no valid reply after 2 attempts")  # SDK adds "Error executing tool ..."
+    assert error.usage == Usage(calls=2, prompt_tokens=30, completion_tokens=12)
+    (event,) = mcp.trace.events
+    assert event.usage == error.usage and "[usage" not in event.error
+
+
 def test_trace_counts_calls_per_server_and_writes_json(tmp_path):
     """calls_by_server counts events; write() stores events and counts."""
     trace = Trace()

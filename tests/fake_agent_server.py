@@ -6,6 +6,7 @@ import os
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from common.mcp_client import agent_error
 from common.schemas import AgentResult, TraceEvent, Usage
 
 server = MCPServer("fake", log_level="WARNING")
@@ -60,6 +61,16 @@ def fail(reason: str) -> str:
         Never returns.
     """
     raise ToolError(f"failed because {reason}")
+
+
+@server.tool()
+def give_up() -> AgentResult:
+    """Fail like an agent whose retry was also invalid, reporting the usage it spent.
+
+    Returns:
+        Never returns.
+    """
+    raise agent_error("fake: no valid reply after 2 attempts", Usage(calls=2, prompt_tokens=30, completion_tokens=12))
 
 
 if __name__ == "__main__":

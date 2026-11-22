@@ -7,7 +7,8 @@ import json
 import pytest
 
 from common.llm_client import FAKE_ENV
-from common.schemas import ArchitecturePlan, RunResult, TestFailure, TestReport
+from common.mcp_client import MCPToolError
+from common.schemas import ArchitecturePlan, RunResult, TestFailure, TestReport, Usage
 from orchestrator.pipeline import (
     _debug_files,
     _failure_groups,
@@ -197,6 +198,30 @@ def test_failed_module_is_recorded_and_the_run_continues(tmp_path, monkeypatch, 
     assert "demo/calc.py" in result.files and "demo/greet.py" not in result.files
     assert result.usage_by_agent["coder"].calls == 1  # the failed call's usage never came back
     assert result.test_report.errors >= 1  # tests/test_greet.py cannot import demo.greet
+
+
+def test_usage_of_an_agent_that_gives_up_is_still_counted():
+    """An agent_error() carries the calls made before failing; the pipeline adds them to that agent."""
+    class _FailingMCP:
+        """MCP stand-in whose every call fails like an agent that gave up after its retry."""
+
+        async def call(self, server, tool, args):
+            """Fail with usage attached.
+
+            Args:
+                server: server short name.
+                tool: tool name.
+                args: tool arguments.
+
+            Raises:
+                MCPToolError: always.
+            """
+            raise MCPToolError(f"{server}.{tool}: no valid JSON", Usage(calls=2, prompt_tokens=40))
+
+    run = _Run("r", None, use_cache=True)
+    assert asyncio.run(run.agent(_FailingMCP(), "architect", "design", {})) is None
+    assert run.usage.by_agent()["architect"] == Usage(calls=2, prompt_tokens=40)
+    assert run.result.errors == ["architect: architect.design: no valid JSON"]
 
 
 def test_failed_requirements_step_stops_early_but_still_reports(tmp_path, monkeypatch, output_dir):
