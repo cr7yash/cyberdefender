@@ -32,9 +32,10 @@ server = MCPServer(AGENT, instructions="Write pytest tests for one planned modul
 SYSTEM = (
     "You write pytest tests for one module of a Python 3.11 package, from its signatures and acceptance "
     "criteria only. Reply with the complete test file in one ```python block and nothing else. Import "
-    "the module by its full path and call only the listed signatures. For each criterion write at least "
-    "one test named test_<criterion id in lowercase, dash as underscore>_<what>, e.g. test_fr6_ac2_vault_has_no_plaintext, "
-    "whose docstring quotes the criterion. Use the exact numbers, defaults and examples from the "
+    "the module by its full path and call only the listed signatures. For each criterion write exactly "
+    "one short test (about 15 lines at most) named test_<criterion id in lowercase, dash as underscore>_<what>, "
+    "e.g. test_fr6_ac2_vault_has_no_plaintext, whose docstring quotes the criterion. Build test data "
+    "inline with the fewest items that show the behaviour; no long fixtures. Use the exact numbers, defaults and examples from the "
     "criteria. Use tmp_path for every file, monkeypatch for environment variables, pytest.raises for "
     "errors, capsys for printed output. No network, no sleeping longer than 1 second, no input(). "
     "Every function gets a docstring."
