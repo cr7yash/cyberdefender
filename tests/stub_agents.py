@@ -2,7 +2,7 @@
 # File: tests/stub_agents.py — minimal stand-ins for the four planning/codegen agents, for pipeline tests
 """Stub agent server (``python -m tests.stub_agents``) with the same tools as the real agents.
 
-It exposes ``analyze``, ``design``, ``write_module`` and ``write_tests`` with the argument names in
+It exposes ``analyze``, ``design``, ``write_module``, ``write_tests`` and ``fix`` with the argument names in
 docs/agents.md. Each tool makes one ``chat()`` call (FakeLLM via ``AI_CODER_FAKE_LLM``) whose reply
 is the result JSON itself; ``write_module`` and ``write_tests`` save the file through the real
 workspace server, like the real agents. No prompts, no retries: this only exercises the pipeline.
@@ -14,7 +14,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from common.llm_client import chat
 from common.mcp_client import MCPClient
-from common.schemas import AgentResult, ArchitecturePlan, FileArtifact, Spec
+from common.schemas import AgentResult, ArchitecturePlan, DebugResult, FileArtifact, Spec
 
 server = MCPServer("stub_agents", log_level="WARNING")
 
@@ -124,6 +124,27 @@ async def write_tests(run_id: str, module_plan_json: str, acceptance_criteria_js
     data, usage = _ask("tester", module_plan_json + acceptance_criteria_json, use_cache)
     artifact = FileArtifact.model_validate(data)
     return AgentResult(result=artifact.model_dump(), usage=usage, trace=await _save("tester", run_id, artifact))
+
+
+@server.tool()
+async def fix(run_id: str, failures_json: str, file_paths_json: str, use_cache: bool = True) -> AgentResult:
+    """Return the next scripted DebugResult and save its changed files through the workspace.
+
+    Args:
+        run_id: run folder.
+        failures_json: the failing tests of one test file.
+        file_paths_json: the test file and the module it tests.
+        use_cache: passed to chat().
+
+    Returns:
+        AgentResult with a DebugResult and the saves' trace.
+    """
+    data, usage = _ask("debugger", failures_json + file_paths_json, use_cache)
+    result = DebugResult.model_validate(data)
+    trace = []
+    for artifact in result.changed_files:
+        trace += await _save("debugger", run_id, artifact)
+    return AgentResult(result=result.model_dump(), usage=usage, trace=trace)
 
 
 if __name__ == "__main__":

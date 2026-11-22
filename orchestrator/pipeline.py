@@ -1,40 +1,71 @@
 # Author: Yash Srivastava (90811621)
-# File: orchestrator/pipeline.py — runs the agents over MCP: requirements -> architect -> code/tests -> pytest
+# File: orchestrator/pipeline.py — runs the agents over MCP: requirements -> architect -> code/tests -> repair -> app
 """The orchestrator (the hub of the orchestrator–worker pattern).
 
 :func:`run_pipeline` starts every agent and tool server as its own stdio MCP process, then:
 
-1. ``requirements.analyze``  -> Spec
+1. ``requirements.analyze``  -> Spec (demo mode sends only the chosen FR sections)
 2. ``architect.design``      -> ArchitecturePlan
 3. per module: ``coder.write_module`` and ``tester.write_tests`` (the agents save files themselves
    through the workspace server). Each coder gets only its module's features plus every module's
    signatures; each tester gets only its module's acceptance criteria.
-4. ``test_runner.run_pytest``, then ``workspace.list_files`` and ``workspace.zip_project``.
+4. ``test_runner.run_pytest``
+5. repair loop, at most ``pipeline.max_repair_rounds``: one ``debugger.fix`` per failing test file,
+   given only that file's failures and the two files involved (the test and its module), then a full
+   re-run. The report after every run is kept in ``RunResult.test_rounds``.
+6. ``test_runner.run_app`` with a sample command, to show the generated code runs.
+7. ``workspace.list_files`` and ``workspace.zip_project``.
 
 Usage from every AgentResult is added up per agent, every MCP call lands in the trace, and
 ``usage.json``, ``trace.json`` and ``result.json`` are written into ``output/<run_id>/``.
 A failing agent does not crash the run: the error is recorded in ``RunResult.errors`` and the run
 continues where it can (a failed requirements or architect step ends it early).
+
+CLI (defaults run the CyberDefender example)::
+
+    python -m orchestrator.pipeline [--desc FILE] [--req FILE] [--fr FR6,FR7] [--no-cache]
+                                    [--samples DIR] [--run "scan inputs/samples/auth.log"]
 """
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
+import re
 import secrets
+import shlex
+import shutil
+import sys
 import time
 from collections.abc import Callable
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
+from common.config import REPO_ROOT, load_config
 from common.mcp_client import SERVER_MODULES, MCPClient, MCPToolError
-from common.schemas import ArchitecturePlan, FileArtifact, RunResult, Spec, TestReport, Usage
+from common.schemas import (
+    AppRun,
+    ArchitecturePlan,
+    DebugResult,
+    FileArtifact,
+    RunResult,
+    Spec,
+    TestFailure,
+    TestReport,
+    Usage,
+)
 from common.trace import Trace
 from common.usage import UsageTracker
 from servers.paths import run_dir
 
 ProgressFn = Callable[[str, str], None]
 
-PIPELINE_SERVERS = ["workspace", "test_runner", "requirements", "architect", "coder", "tester"]
+PIPELINE_SERVERS = ["workspace", "test_runner", "requirements", "architect", "coder", "tester", "debugger"]
+SAMPLES_TARGET = "inputs/samples"  # where sample files are copied inside the run folder
+
+_FR_HEADING = re.compile(r"^#{1,6}\s*(FR\d+)\b", re.IGNORECASE)
+_ANY_HEADING = re.compile(r"^#{1,6}\s")
 
 
 def new_run_id() -> str:
@@ -44,6 +75,44 @@ def new_run_id() -> str:
         e.g. ``20261121-153012-a1b2``.
     """
     return f"{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
+
+
+def select_requirements(requirements: str, fr_ids: list[str]) -> str:
+    """Cut a requirements document down to some FR sections (demo mode).
+
+    A section starts at a markdown heading beginning with an FR id (``## FR6 Password manager``) and
+    runs to the next heading. Text before the first heading and non-FR sections (e.g. non-functional
+    requirements) are kept.
+
+    Args:
+        requirements: full requirements markdown.
+        fr_ids: ids to keep, e.g. ``["FR6", "FR7"]`` (case-insensitive).
+
+    Returns:
+        The reduced document.
+
+    Raises:
+        ValueError: if the document has no FR headings, or an id is not among them.
+    """
+    wanted = {i.strip().upper() for i in fr_ids if i.strip()}
+    kept: list[str] = []
+    found: set[str] = set()
+    keep = True
+    for line in requirements.splitlines(keepends=True):
+        fr = _FR_HEADING.match(line)
+        if fr:
+            found.add(fr.group(1).upper())
+            keep = fr.group(1).upper() in wanted
+        elif _ANY_HEADING.match(line):
+            keep = True
+        if keep:
+            kept.append(line)
+    if not found:
+        raise ValueError("the requirements have no '## FR<n>' headings, so an FR subset cannot be selected")
+    missing = sorted(wanted - found)
+    if missing:
+        raise ValueError(f"unknown FR ids {missing}; the requirements define {sorted(found, key=lambda x: int(x[2:]))}")
+    return "".join(kept)
 
 
 def _features_for(spec: Spec, feature_ids: list[str]) -> list[dict[str, Any]]:
@@ -76,6 +145,7 @@ class _Run:
         self.usage = UsageTracker()
         self.on_progress = on_progress
         self.use_cache = use_cache
+        self.test_to_module: dict[str, str] = {}  # test file -> module it tests (from the tester stage)
 
     def progress(self, stage: str, message: str) -> None:
         """Report a step to the UI callback, if any.
@@ -86,6 +156,16 @@ class _Run:
         """
         if self.on_progress is not None:
             self.on_progress(stage, message)
+
+    def _timed(self, stage: str, start: float) -> None:
+        """Add the time since ``start`` to a stage's total.
+
+        Args:
+            stage: stage name.
+            start: ``time.perf_counter()`` value when the step began.
+        """
+        seconds = time.perf_counter() - start
+        self.result.stage_seconds[stage] = round(self.result.stage_seconds.get(stage, 0.0) + seconds, 2)
 
     async def agent(self, mcp: MCPClient, stage: str, tool: str, args: dict[str, Any]) -> Any:
         """Call one agent tool, time it, and record its usage.
@@ -107,8 +187,7 @@ class _Run:
             self.progress(stage, f"failed: {exc}")
             return None
         finally:
-            seconds = time.perf_counter() - start
-            self.result.stage_seconds[stage] = round(self.result.stage_seconds.get(stage, 0.0) + seconds, 2)
+            self._timed(stage, start)
         self.usage.add(stage, Usage.model_validate(data.get("usage") or {}))
         return data.get("result")
 
@@ -133,8 +212,26 @@ class _Run:
             self.progress(stage, f"failed: {exc}")
             return None
         finally:
-            seconds = time.perf_counter() - start
-            self.result.stage_seconds[stage] = round(self.result.stage_seconds.get(stage, 0.0) + seconds, 2)
+            self._timed(stage, start)
+
+    async def run_tests(self, mcp: MCPClient, label: str) -> TestReport | None:
+        """Run the full generated test suite and record the report as a new round.
+
+        Args:
+            mcp: the orchestrator's MCP client.
+            label: progress label, e.g. ``initial`` or ``after repair round 1``.
+
+        Returns:
+            The report, or None if the test runner failed.
+        """
+        self.progress("tests", f"Running the generated tests ({label})")
+        data = await self.tool(mcp, "tests", "test_runner", "run_pytest", {"run_id": self.result.run_id})
+        if data is None:
+            return None
+        report = self.result.test_report = TestReport.model_validate(data)
+        self.result.test_rounds.append(report)
+        self.progress("tests", f"{report.passed} passed, {report.failed} failed, {report.errors} errors")
+        return report
 
     def finish(self) -> RunResult:
         """Fill in usage and trace, and write usage.json, trace.json and result.json.
@@ -154,22 +251,25 @@ class _Run:
         return r
 
 
-async def _steps(run: _Run, mcp: MCPClient, description: str, requirements: str) -> None:
-    """Run the pipeline steps, stopping early when a planning step fails.
+async def _plan_and_build(run: _Run, mcp: MCPClient, description: str, requirements: str) -> None:
+    """Spec, plan, code and tests, then the first test run. Stops early if a planning step fails.
 
     Args:
-        run: the run's state.
+        run: the run's state (``result.fr_subset`` limits the spec to those features).
         mcp: the orchestrator's MCP client with every server started.
         description: software description text.
-        requirements: requirements text.
+        requirements: requirements text (already reduced to the FR subset, if any).
     """
     rid = run.result.run_id
     run.progress("requirements", "Turning the description and requirements into a spec")
     spec_data = await run.agent(mcp, "requirements", "analyze", {"description": description, "requirements": requirements})
     if spec_data is None:
         return
-    spec = run.result.spec = Spec.model_validate(spec_data)
-    run.progress("requirements", f"{len(spec.features)} features found")
+    spec = Spec.model_validate(spec_data)
+    if run.result.fr_subset:  # the description may still mention other features; keep the chosen ones
+        spec.features = [f for f in spec.features if f.id.upper() in run.result.fr_subset]
+    run.result.spec = spec
+    run.progress("requirements", f"{len(spec.features)} features: {', '.join(f.id for f in spec.features)}")
 
     run.progress("architect", "Planning modules and signatures")
     plan_data = await run.agent(mcp, "architect", "design", {"spec_json": spec.model_dump_json()})
@@ -193,19 +293,101 @@ async def _steps(run: _Run, mcp: MCPClient, description: str, requirements: str)
         tests = await run.agent(mcp, "tester", "write_tests", {
             "run_id": rid, "module_plan_json": module_json, "acceptance_criteria_json": json.dumps(criteria)})
         if tests is not None:
-            run.progress("tester", f"wrote {FileArtifact.model_validate(tests).path}")
+            test_path = FileArtifact.model_validate(tests).path
+            run.test_to_module[test_path] = module.path
+            run.progress("tester", f"wrote {test_path}")
 
-    run.progress("tests", "Running the generated tests")
-    report = await run.tool(mcp, "tests", "test_runner", "run_pytest", {"run_id": rid})
-    if report is not None:
-        run.result.test_report = TestReport.model_validate(report)
-        r = run.result.test_report
-        run.progress("tests", f"{r.passed} passed, {r.failed} failed, {r.errors} errors")
+    await run.run_tests(mcp, "initial")
+
+
+def _failure_groups(run: _Run, report: TestReport) -> dict[str, list[TestFailure]]:
+    """Group failures by test file, keeping only files the debugger can act on.
+
+    Args:
+        run: the run's state (knows which module each test file tests).
+        report: the latest test report.
+
+    Returns:
+        test file -> its failures, for test files written by the tester (timeouts and
+        "no tests collected" have no file to fix and are left out).
+    """
+    groups: dict[str, list[TestFailure]] = {}
+    for failure in report.failures:
+        test_file = failure.test.split("::", 1)[0]
+        if test_file in run.test_to_module:
+            groups.setdefault(test_file, []).append(failure)
+    return groups
+
+
+async def _repair(run: _Run, mcp: MCPClient, max_rounds: int) -> None:
+    """Debug failing tests for up to ``max_rounds`` rounds, re-running the full suite after each.
+
+    Args:
+        run: the run's state.
+        mcp: the orchestrator's MCP client.
+        max_rounds: repair round limit (0 disables repairs).
+    """
+    for round_no in range(1, max_rounds + 1):
+        report = run.result.test_rounds[-1] if run.result.test_rounds else None
+        if report is None or (report.failed == 0 and report.errors == 0):
+            return
+        groups = _failure_groups(run, report)
+        if not groups:
+            run.progress("debugger", "Remaining failures point at no generated test file; nothing to repair")
+            return
+        for test_file, failures in groups.items():
+            files = [test_file, run.test_to_module[test_file]]
+            run.progress("debugger", f"Round {round_no}/{max_rounds}: fixing {len(failures)} failure(s) in {test_file}")
+            fixed = await run.agent(mcp, "debugger", "fix", {
+                "run_id": run.result.run_id,
+                "failures_json": json.dumps([f.model_dump() for f in failures]),
+                "file_paths_json": json.dumps(files)})
+            if fixed is not None:
+                changed = [f.path for f in DebugResult.model_validate(fixed).changed_files]
+                run.progress("debugger", f"changed {', '.join(changed) or 'nothing'}")
+        if await run.run_tests(mcp, f"after repair round {round_no}") is None:
+            return
+
+
+async def _run_app(run: _Run, mcp: MCPClient, app_args: list[str]) -> None:
+    """Run the generated CLI once with sample arguments.
+
+    Args:
+        run: the run's state (needs a plan whose entry point was written).
+        mcp: the orchestrator's MCP client.
+        app_args: CLI arguments, e.g. ``["scan", "inputs/samples/auth.log"]``.
+    """
+    plan = run.result.plan
+    if plan is None:
+        return
+    run.result.app_args = app_args
+    run.progress("app", f"Running {plan.entry_point} {' '.join(app_args)}")
+    data = await run.tool(mcp, "app", "test_runner", "run_app",
+                          {"run_id": run.result.run_id, "entry_point": plan.entry_point, "args": app_args})
+    if data is not None:
+        app = run.result.app_run = AppRun.model_validate(data)
+        run.progress("app", f"exit code {app.exit_code}")
+
+
+def _copy_samples(run_id: str, samples_dir: str | Path) -> None:
+    """Copy sample input files into ``<run>/inputs/samples`` so the generated app can read them.
+
+    Args:
+        run_id: the run folder.
+        samples_dir: folder of sample files (relative paths are relative to the repo root).
+    """
+    source = Path(samples_dir)
+    source = source if source.is_absolute() else REPO_ROOT / source
+    if not source.is_dir():
+        raise ValueError(f"samples folder {source} does not exist")
+    shutil.copytree(source, run_dir(run_id, create=True) / SAMPLES_TARGET, dirs_exist_ok=True)
 
 
 async def run_pipeline_async(description: str, requirements: str, on_progress: ProgressFn | None = None,
                              use_cache: bool = True, run_id: str | None = None,
-                             servers: dict[str, str] | None = None) -> RunResult:
+                             servers: dict[str, str] | None = None, fr_subset: list[str] | None = None,
+                             app_args: list[str] | None = None, samples_dir: str | Path | None = None,
+                             max_repair_rounds: int | None = None) -> RunResult:
     """Generate code and tests for a software description (async version of :func:`run_pipeline`).
 
     Args:
@@ -215,15 +397,32 @@ async def run_pipeline_async(description: str, requirements: str, on_progress: P
         use_cache: let agents serve repeated LLM requests from the cache.
         run_id: folder name under output/; a new one is made if omitted.
         servers: overrides of short server name -> module (tests point agents at stubs).
+        fr_subset: FR ids to build (demo mode); None or empty builds everything.
+        app_args: CLI arguments to run the generated app with afterwards; None skips that step.
+        samples_dir: folder copied into the run as ``inputs/samples`` before generation.
+        max_repair_rounds: debugger round limit; None uses ``pipeline.max_repair_rounds`` from config.
 
     Returns:
         The RunResult (also saved as ``output/<run_id>/result.json``).
+
+    Raises:
+        ValueError: for an FR subset the requirements do not define, or a missing samples folder.
     """
     run = _Run(run_id or new_run_id(), on_progress, use_cache)
+    if fr_subset:
+        requirements = select_requirements(requirements, fr_subset)
+        run.result.fr_subset = [i.strip().upper() for i in fr_subset if i.strip()]
+    if samples_dir is not None:
+        _copy_samples(run.result.run_id, samples_dir)
+    rounds = load_config().get("pipeline", {}).get("max_repair_rounds", 2) if max_repair_rounds is None else max_repair_rounds
     modules = {name: SERVER_MODULES[name] for name in PIPELINE_SERVERS} | (servers or {})
-    run.progress("start", f"Run {run.result.run_id}: starting {len(modules)} MCP servers")
+    subset = f" (demo mode: {', '.join(run.result.fr_subset)})" if run.result.fr_subset else ""
+    run.progress("start", f"Run {run.result.run_id}{subset}: starting {len(modules)} MCP servers")
     async with MCPClient(modules, caller="orchestrator", trace=run.trace) as mcp:
-        await _steps(run, mcp, description, requirements)
+        await _plan_and_build(run, mcp, description, requirements)
+        await _repair(run, mcp, rounds)
+        if app_args is not None:
+            await _run_app(run, mcp, app_args)
         rid = run.result.run_id
         run.progress("package", "Listing files and building the zip")
         try:
@@ -241,7 +440,9 @@ async def run_pipeline_async(description: str, requirements: str, on_progress: P
 
 def run_pipeline(description: str, requirements: str, on_progress: ProgressFn | None = None,
                  use_cache: bool = True, run_id: str | None = None,
-                 servers: dict[str, str] | None = None) -> RunResult:
+                 servers: dict[str, str] | None = None, fr_subset: list[str] | None = None,
+                 app_args: list[str] | None = None, samples_dir: str | Path | None = None,
+                 max_repair_rounds: int | None = None) -> RunResult:
     """Generate code and tests for a software description (blocking; for the UI and CLI).
 
     Args:
@@ -251,8 +452,67 @@ def run_pipeline(description: str, requirements: str, on_progress: ProgressFn | 
         use_cache: let agents serve repeated LLM requests from the cache.
         run_id: folder name under output/; a new one is made if omitted.
         servers: overrides of short server name -> module (tests point agents at stubs).
+        fr_subset: FR ids to build (demo mode); None or empty builds everything.
+        app_args: CLI arguments to run the generated app with afterwards; None skips that step.
+        samples_dir: folder copied into the run as ``inputs/samples`` before generation.
+        max_repair_rounds: debugger round limit; None uses ``pipeline.max_repair_rounds`` from config.
 
     Returns:
         The RunResult (also saved as ``output/<run_id>/result.json``).
     """
-    return asyncio.run(run_pipeline_async(description, requirements, on_progress, use_cache, run_id, servers))
+    return asyncio.run(run_pipeline_async(description, requirements, on_progress, use_cache, run_id, servers,
+                                          fr_subset, app_args, samples_dir, max_repair_rounds))
+
+
+def _print_summary(result: RunResult) -> None:
+    """Print a short run summary for the CLI.
+
+    Args:
+        result: the finished run.
+    """
+    print(f"\nRun {result.run_id}: output/{result.run_id}/")
+    for i, report in enumerate(result.test_rounds):
+        label = "initial" if i == 0 else f"after repair {i}"
+        print(f"  tests {label:15} {report.passed} passed, {report.failed} failed, {report.errors} errors")
+    if result.app_run is not None:
+        print(f"  app '{' '.join(result.app_args)}' -> exit {result.app_run.exit_code}")
+    print(f"  {'agent':13} {'calls':>5} {'prompt':>8} {'output':>8} {'cached':>6}")
+    for agent, u in [*result.usage_by_agent.items(), ("TOTAL", result.totals)]:
+        print(f"  {agent:13} {u.calls:5} {u.prompt_tokens:8} {u.completion_tokens:8} {u.cache_hits:6}")
+    print(f"  MCP calls per server: {result.calls_by_server}")
+    for error in result.errors:
+        print(f"  ERROR {error}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the pipeline from the command line.
+
+    Args:
+        argv: arguments (defaults to ``sys.argv[1:]``).
+
+    Returns:
+        0 if the run finished without agent errors, else 1.
+    """
+    parser = argparse.ArgumentParser(description="AI Coder: generate code and tests with MCP agents.")
+    parser.add_argument("--desc", default="inputs/cyberdefender_description.md", help="software description file")
+    parser.add_argument("--req", default="inputs/cyberdefender_requirements.md", help="requirements file")
+    parser.add_argument("--fr", default="", help="demo mode: comma-separated FR ids, e.g. FR6,FR7")
+    parser.add_argument("--no-cache", action="store_true", help="always call the model (for usage measurements)")
+    parser.add_argument("--samples", default="inputs/samples", help="sample files copied into the run ('' for none)")
+    parser.add_argument("--run", default="scan inputs/samples/auth.log",
+                        help="CLI arguments to run the generated app with ('' to skip)")
+    args = parser.parse_args(argv)
+    result = run_pipeline(
+        Path(args.desc).read_text(encoding="utf-8"), Path(args.req).read_text(encoding="utf-8"),
+        on_progress=lambda stage, message: print(f"[{stage}] {message}", flush=True),
+        use_cache=not args.no_cache,
+        fr_subset=[i for i in args.fr.split(",") if i.strip()] or None,
+        app_args=shlex.split(args.run) if args.run else None,
+        samples_dir=args.samples or None,
+    )
+    _print_summary(result)
+    return 1 if result.errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

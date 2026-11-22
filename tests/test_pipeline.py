@@ -1,13 +1,25 @@
 # Author: Yash Srivastava (90811621)
 # File: tests/test_pipeline.py — end-to-end pipeline tests with stub agents and FakeLLM
 """Tests for orchestrator/pipeline.py: real MCP processes, scripted LLM replies, no Ollama."""
+import asyncio
 import json
 
-from common.llm_client import FAKE_ENV
-from common.schemas import RunResult
-from orchestrator.pipeline import new_run_id, run_pipeline
+import pytest
 
-STUBS = {name: "tests.stub_agents" for name in ["requirements", "architect", "coder", "tester"]}
+from common.llm_client import FAKE_ENV
+from common.schemas import RunResult, TestFailure, TestReport
+from orchestrator.pipeline import (
+    _failure_groups,
+    _plan_and_build,
+    _repair,
+    _Run,
+    main,
+    new_run_id,
+    run_pipeline,
+    select_requirements,
+)
+
+STUBS = {name: "tests.stub_agents" for name in ["requirements", "architect", "coder", "tester", "debugger"]}
 
 SPEC = {"app_name": "Demo", "features": [
     {"id": "FR1", "name": "Add", "acceptance_criteria": [{"id": "FR1-AC1", "text": "add(2, 2) == 4"}]},
@@ -19,10 +31,14 @@ PLAN = {"entry_point": "demo/cli.py", "modules": [
 ]}
 CALC = {"path": "demo/calc.py", "content": "def add(a, b):\n    return a + b\n"}
 GREET = {"path": "demo/greet.py", "content": "def greet(name):\n    return 'Hello ' + name\n"}  # bug on purpose
+GREET_FIXED = {"path": "demo/greet.py", "content": "def greet(name):\n    return 'Hi ' + name\n"}
 TEST_CALC = {"path": "tests/test_calc.py",
              "content": "from demo.calc import add\n\ndef test_fr1_ac1_add():\n    assert add(2, 2) == 4\n"}
 TEST_GREET = {"path": "tests/test_greet.py",
               "content": "from demo.greet import greet\n\ndef test_fr2_ac1_greet():\n    assert greet('Ann') == 'Hi Ann'\n"}
+FIX = {"text": {"changed_files": [GREET_FIXED], "tests_pass": True}}
+NO_FIX = {"text": {"changed_files": [], "tests_pass": False}}
+REQS = "# Reqs\nIntro.\n\n## FR1 Add\nadd numbers\n\n## FR2 Greet\ngreet people\n\n## Non-functional requirements\noffline\n"
 
 
 def _script(tmp_path, monkeypatch, **overrides):
@@ -34,51 +50,67 @@ def _script(tmp_path, monkeypatch, **overrides):
         **overrides: agent name -> replacement reply list.
     """
     script = {"requirements": [{"text": SPEC}], "architect": [{"text": PLAN}],
-              "coder": [{"text": CALC}, {"text": GREET}], "tester": [{"text": TEST_CALC}, {"text": TEST_GREET}]}
+              "coder": [{"text": CALC}, {"text": GREET}], "tester": [{"text": TEST_CALC}, {"text": TEST_GREET}],
+              "debugger": [FIX]}
     script.update(overrides)
     path = tmp_path / "script.json"
     path.write_text(json.dumps(script))
     monkeypatch.setenv(FAKE_ENV, str(path))
 
 
-def test_full_run_generates_files_runs_tests_and_reports_usage(tmp_path, monkeypatch, output_dir):
-    """Happy path: two modules + tests written by agents, pytest run, usage/trace/zip/result saved."""
+def test_full_run_with_one_repair_round(tmp_path, monkeypatch, output_dir):
+    """Happy path: code + tests, one failing test, the debugger fixes it, usage/trace/zip/result saved."""
     _script(tmp_path, monkeypatch)
     stages = []
-    result = run_pipeline("A demo app", "FR1, FR2", on_progress=lambda s, m: stages.append(s),
-                          run_id="run1", servers=STUBS)
+    result = run_pipeline("A demo app", REQS, on_progress=lambda s, m: stages.append(s), run_id="run1", servers=STUBS)
 
     assert result.errors == []
     assert result.spec.app_name == "Demo" and len(result.plan.modules) == 2
     assert {"demo/calc.py", "demo/greet.py", "tests/test_calc.py", "tests/test_greet.py"} <= set(result.files)
-    assert (result.test_report.passed, result.test_report.failed) == (1, 1)
-    assert result.test_report.failures[0].test == "tests/test_greet.py::test_fr2_ac1_greet"
+    initial, repaired = result.test_rounds
+    assert (initial.passed, initial.failed) == (1, 1)
+    assert initial.failures[0].test == "tests/test_greet.py::test_fr2_ac1_greet"
+    assert (repaired.passed, repaired.failed, repaired.errors) == (2, 0, 0) and result.test_report == repaired
+    assert "Hi " in (output_dir / "run1" / "demo" / "greet.py").read_text()
 
     calls = {agent: u.calls for agent, u in result.usage_by_agent.items()}
-    assert calls == {"requirements": 1, "architect": 1, "coder": 2, "tester": 2}
-    assert result.totals.calls == 6 and result.totals.total_tokens > 0
+    assert calls == {"requirements": 1, "architect": 1, "coder": 2, "tester": 2, "debugger": 1}
+    assert result.totals.calls == 7 and result.totals.total_tokens > 0
 
     # agents' own workspace writes are merged into the run trace, attributed to them
-    writes = [(e.caller, e.server, e.tool) for e in result.trace if e.tool == "write_file"]
-    assert writes == [("coder", "workspace", "write_file"), ("tester", "workspace", "write_file")] * 2
-    assert result.calls_by_server["coder"] == 2 and result.calls_by_server["test_runner"] == 1
+    writes = [e.caller for e in result.trace if e.tool == "write_file"]
+    assert writes == ["coder", "tester", "coder", "tester", "debugger"]
+    assert result.calls_by_server["test_runner"] == 2 and result.calls_by_server["debugger"] == 1
 
     assert stages[0] == "start" and stages[-1] == "done"
-    assert {"requirements", "architect", "coder", "tester", "tests", "package"} <= set(stages)
+    assert {"requirements", "architect", "coder", "tester", "tests", "debugger", "package"} <= set(stages)
     run = output_dir / "run1"
-    assert json.loads((run / "usage.json").read_text())["totals"]["calls"] == 6
+    assert json.loads((run / "usage.json").read_text())["totals"]["calls"] == 7
     assert len(json.loads((run / "trace.json").read_text())["events"]) == len(result.trace)
-    assert RunResult.model_validate_json((run / "result.json").read_text()).run_id == "run1"
+    assert RunResult.model_validate_json((run / "result.json").read_text()).test_rounds == result.test_rounds
     assert result.zip_path.endswith("run1.zip")
-    assert set(result.stage_seconds) >= {"requirements", "architect", "coder", "tester", "tests"}
+    assert result.app_run is None  # no app_args given
+
+
+def test_repair_stops_after_max_rounds_when_nothing_helps(tmp_path, monkeypatch, output_dir):
+    """A debugger that cannot fix the bug is called once per round, then the run moves on."""
+    _script(tmp_path, monkeypatch, debugger=[NO_FIX])
+    result = run_pipeline("A demo app", REQS, run_id="run2", servers=STUBS, max_repair_rounds=2)
+    assert len(result.test_rounds) == 3 and result.test_report.failed == 1
+    assert result.usage_by_agent["debugger"].calls == 2
 
 
 class _RecordingMCP:
-    """In-process stand-in for MCPClient that records calls and returns canned agent results."""
+    """In-process stand-in for MCPClient that records calls and returns canned results."""
 
-    def __init__(self):
-        """Start with no recorded calls."""
+    def __init__(self, test_reports=None):
+        """Start with no recorded calls.
+
+        Args:
+            test_reports: run_pytest results to return in order (default: one passing run).
+        """
         self.calls = []
+        self.test_reports = list(test_reports or [{"passed": 1}])
 
     async def call(self, server, tool, args):
         """Record the call and answer like the real server would.
@@ -92,19 +124,17 @@ class _RecordingMCP:
             A canned AgentResult dict or tool result.
         """
         self.calls.append((server, tool, args))
-        canned = {"analyze": SPEC, "design": PLAN, "write_module": CALC, "write_tests": TEST_CALC}
+        canned = {"analyze": SPEC, "design": PLAN, "write_module": CALC, "write_tests": TEST_CALC,
+                  "fix": {"changed_files": [], "tests_pass": True}}
         if tool in canned:
             return {"result": canned[tool], "usage": {"calls": 1}}
-        return {"passed": 1}
+        return self.test_reports.pop(0) if len(self.test_reports) > 1 else self.test_reports[0]
 
 
 def test_each_coder_and_tester_gets_only_its_slice_and_every_signature():
     """Per-module context (token-efficiency rule): own features/criteria only, all signatures."""
-    import asyncio
-    from orchestrator.pipeline import _Run, _steps
-
     mcp = _RecordingMCP()
-    asyncio.run(_steps(_Run("r", None, use_cache=False), mcp, "d", "r"))
+    asyncio.run(_plan_and_build(_Run("r", None, use_cache=False), mcp, "d", "r"))
     coder_args = [a for s, t, a in mcp.calls if t == "write_module"]
     tester_args = [a for s, t, a in mcp.calls if t == "write_tests"]
     assert [[f["id"] for f in json.loads(a["spec_slice_json"])] for a in coder_args] == [["FR1"], ["FR2"]]
@@ -114,10 +144,35 @@ def test_each_coder_and_tester_gets_only_its_slice_and_every_signature():
     assert all(a["use_cache"] is False for s, t, a in mcp.calls if s in STUBS)
 
 
+def test_debugger_gets_only_one_files_failures_and_the_two_files_involved():
+    """Each fix call carries one test file's failures plus that test file and its module."""
+    failing = {"passed": 0, "failed": 2, "failures": [
+        {"test": "tests/test_greet.py::test_a", "message": "boom a"},
+        {"test": "tests/test_calc.py::test_b", "message": "boom b"},
+        {"test": "(timeout)", "message": "no file to fix"}]}
+    mcp = _RecordingMCP(test_reports=[{"passed": 2}])
+    run = _Run("r", None, use_cache=True)
+    run.test_to_module = {"tests/test_greet.py": "demo/greet.py", "tests/test_calc.py": "demo/calc.py"}
+    run.result.test_rounds.append(TestReport.model_validate(failing))
+    asyncio.run(_repair(run, mcp, max_rounds=2))
+    fixes = [a for s, t, a in mcp.calls if t == "fix"]
+    assert [json.loads(a["file_paths_json"]) for a in fixes] == [["tests/test_greet.py", "demo/greet.py"],
+                                                                 ["tests/test_calc.py", "demo/calc.py"]]
+    assert [[f["message"] for f in json.loads(a["failures_json"])] for a in fixes] == [["boom a"], ["boom b"]]
+    assert len(run.result.test_rounds) == 2  # one repair round, then everything passed
+
+
+def test_failures_without_a_generated_test_file_are_not_sent_to_the_debugger():
+    """Timeouts and collection problems have no file to fix, so no debugger call is made for them."""
+    run = _Run("r", None, use_cache=True)
+    report = TestReport(errors=1, failures=[TestFailure(test="(timeout)", message="slow")])
+    assert _failure_groups(run, report) == {}
+
+
 def test_failed_module_is_recorded_and_the_run_continues(tmp_path, monkeypatch, output_dir):
     """A coder returning garbage for one module is an error entry; other modules and tests still run."""
     _script(tmp_path, monkeypatch, coder=[{"text": CALC}, "not json at all"])
-    result = run_pipeline("A demo app", "FR1, FR2", run_id="run3", servers=STUBS)
+    result = run_pipeline("A demo app", REQS, run_id="run3", servers=STUBS, max_repair_rounds=0)
     assert len(result.errors) == 1 and result.errors[0].startswith("coder:")
     assert "demo/calc.py" in result.files and "demo/greet.py" not in result.files
     assert result.usage_by_agent["coder"].calls == 1  # the failed call's usage never came back
@@ -128,11 +183,69 @@ def test_failed_requirements_step_stops_early_but_still_reports(tmp_path, monkey
     """If the spec step fails there is nothing to build; the run returns cleanly with the error."""
     _script(tmp_path, monkeypatch, requirements=["garbage"])
     stages = []
-    result = run_pipeline("x", "y", on_progress=lambda s, m: stages.append(s), run_id="run4", servers=STUBS)
-    assert result.spec is None and result.plan is None and result.files == []
+    result = run_pipeline("x", REQS, on_progress=lambda s, m: stages.append(s), run_id="run4", servers=STUBS,
+                          app_args=["x"])
+    assert result.spec is None and result.plan is None and result.files == [] and result.app_run is None
     assert result.errors and result.errors[0].startswith("requirements:")
     assert "architect" not in result.usage_by_agent and stages[-1] == "done"
     assert (output_dir / "run4" / "result.json").exists()
+
+
+def test_select_requirements_keeps_preamble_chosen_frs_and_non_fr_sections():
+    """Demo mode sends only the chosen FR sections, plus the intro and non-functional section."""
+    reduced = select_requirements(REQS, ["fr2"])
+    assert "Intro." in reduced and "## FR2 Greet" in reduced and "offline" in reduced
+    assert "FR1" not in reduced and "add numbers" not in reduced
+
+
+def test_select_requirements_rejects_unknown_ids_and_unstructured_text():
+    """Unknown ids and documents without FR headings fail loudly instead of sending nothing."""
+    with pytest.raises(ValueError, match="FR9"):
+        select_requirements(REQS, ["FR9"])
+    with pytest.raises(ValueError, match="headings"):
+        select_requirements("just some text", ["FR1"])
+
+
+def test_demo_mode_builds_only_the_chosen_features(tmp_path, monkeypatch, output_dir):
+    """With fr_subset, features outside it are dropped even if the spec agent returns them."""
+    one_module = {"entry_point": "demo/cli.py", "modules": [PLAN["modules"][0]]}
+    _script(tmp_path, monkeypatch, architect=[{"text": one_module}])
+    result = run_pipeline("A demo app", REQS, run_id="run5", servers=STUBS, fr_subset=["FR1"])
+    assert result.fr_subset == ["FR1"] and [f.id for f in result.spec.features] == ["FR1"]
+    assert result.test_report.passed == 1 and result.errors == []
+
+
+def test_run_app_runs_the_generated_cli_on_copied_samples(tmp_path, monkeypatch, output_dir):
+    """Samples are copied into the run and the entry point is run with the given arguments."""
+    samples = tmp_path / "samples"
+    samples.mkdir()
+    (samples / "data.txt").write_text("hello world")
+    cli = {"path": "demo/cli.py", "content": (
+        "import sys\nfrom pathlib import Path\n\n"
+        "def main():\n    print(len(Path(sys.argv[1]).read_text().split()), 'words')\n\n"
+        "if __name__ == '__main__':\n    main()\n")}
+    plan = {"entry_point": "demo/cli.py", "modules": [
+        PLAN["modules"][0], {"path": "demo/cli.py", "purpose": "cli", "functions": ["main() -> None"], "features": []}]}
+    _script(tmp_path, monkeypatch, architect=[{"text": plan}], coder=[{"text": CALC}, {"text": cli}],
+            tester=[{"text": TEST_CALC}])
+    result = run_pipeline("A demo app", REQS, run_id="run6", servers=STUBS, samples_dir=samples,
+                          app_args=["inputs/samples/data.txt"])
+    assert "inputs/samples/data.txt" in result.files
+    assert result.app_args == ["inputs/samples/data.txt"]
+    assert (result.app_run.exit_code, result.app_run.stdout) == (0, "2 words")
+
+
+def test_cli_runs_the_pipeline_and_prints_a_summary(tmp_path, monkeypatch, output_dir, capsys):
+    """`python -m orchestrator.pipeline` wires files and flags into run_pipeline."""
+    _script(tmp_path, monkeypatch)
+    import orchestrator.pipeline as pipeline
+    monkeypatch.setattr(pipeline, "SERVER_MODULES", {**pipeline.SERVER_MODULES, **STUBS})
+    (tmp_path / "d.md").write_text("A demo app")
+    (tmp_path / "r.md").write_text(REQS)
+    code = main(["--desc", str(tmp_path / "d.md"), "--req", str(tmp_path / "r.md"), "--samples", "", "--run", ""])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "[requirements]" in out and "tests initial" in out and "TOTAL" in out
 
 
 def test_run_ids_are_unique_and_valid():

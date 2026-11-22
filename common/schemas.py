@@ -241,7 +241,11 @@ class RunResult(BaseModel):
         spec: the requirements agent's spec (None if that step failed).
         plan: the architect's plan (None if that step failed).
         files: every file in the run folder (relative paths).
-        test_report: result of running the generated tests.
+        test_report: result of the last test run (after any repair rounds).
+        test_rounds: one TestReport per test run: index 0 before repairs, then one per repair round.
+        fr_subset: the FR ids the run was limited to (demo mode); empty means all.
+        app_args: the CLI arguments the generated app was run with ([] if not run).
+        app_run: result of running the generated app once (None if not run).
         usage_by_agent: LLM usage per agent (short names).
         totals: LLM usage of the whole run.
         calls_by_server: MCP tool calls per server.
@@ -256,6 +260,10 @@ class RunResult(BaseModel):
     plan: ArchitecturePlan | None = None
     files: list[str] = Field(default_factory=list)
     test_report: TestReport = Field(default_factory=TestReport)
+    test_rounds: list[TestReport] = Field(default_factory=list)
+    fr_subset: list[str] = Field(default_factory=list)
+    app_args: list[str] = Field(default_factory=list)
+    app_run: AppRun | None = None
     usage_by_agent: dict[str, Usage] = Field(default_factory=dict)
     totals: Usage = Field(default_factory=Usage)
     calls_by_server: dict[str, int] = Field(default_factory=dict)
