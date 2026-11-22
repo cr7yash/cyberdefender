@@ -5,6 +5,9 @@ ollama:
   url: http://localhost:11434
   timeout_s: 600        # a 7B model on a laptop can take minutes for a long module
   keep_alive: 30m       # keep the model loaded between calls
+  # Context window (prompt + reply). Ollama's default is 4096 and silently drops the start of longer
+  # prompts; the CyberDefender requirements alone are ~3.6k prompt tokens.
+  num_ctx: 8192
 
 # Model per agent. Agents not listed use `default`.
 models:
@@ -19,8 +22,8 @@ temperature: 0.2
 # Completion token cap per agent (Ollama `num_predict`). Agents not listed use `default`.
 max_tokens:
   default: 1024
-  requirements: 1536
-  architect: 1536
+  requirements: 4096    # a verbatim FR1-FR11 spec is 3k+ tokens (1536 and 3072 both cut it off); see docs/results.md
+  architect: 2048
   coder: 2048
   tester: 2048
   debugger: 1024

@@ -231,3 +231,35 @@ class AgentResult(BaseModel):
     result: Any
     usage: Usage = Field(default_factory=Usage)
     trace: list[TraceEvent] = Field(default_factory=list)
+
+
+class RunResult(BaseModel):
+    """Everything one pipeline run produced; returned to the UI and saved as ``result.json``.
+
+    Attributes:
+        run_id: folder name under ``output/``.
+        spec: the requirements agent's spec (None if that step failed).
+        plan: the architect's plan (None if that step failed).
+        files: every file in the run folder (relative paths).
+        test_report: result of running the generated tests.
+        usage_by_agent: LLM usage per agent (short names).
+        totals: LLM usage of the whole run.
+        calls_by_server: MCP tool calls per server.
+        trace: every MCP call, in the order calls finished.
+        zip_path: absolute path of the downloadable zip ("" if not made).
+        stage_seconds: wall time per stage, e.g. ``{"requirements": 12.3, "coder": 95.0}``.
+        errors: agent failures the run continued past (or stopped at), as ``"<agent>: <message>"``.
+    """
+
+    run_id: str
+    spec: Spec | None = None
+    plan: ArchitecturePlan | None = None
+    files: list[str] = Field(default_factory=list)
+    test_report: TestReport = Field(default_factory=TestReport)
+    usage_by_agent: dict[str, Usage] = Field(default_factory=dict)
+    totals: Usage = Field(default_factory=Usage)
+    calls_by_server: dict[str, int] = Field(default_factory=dict)
+    trace: list[TraceEvent] = Field(default_factory=list)
+    zip_path: str = ""
+    stage_seconds: dict[str, float] = Field(default_factory=dict)
+    errors: list[str] = Field(default_factory=list)

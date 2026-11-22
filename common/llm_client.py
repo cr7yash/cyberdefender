@@ -111,7 +111,7 @@ class OllamaBackend:
 
     cacheable = True
 
-    def __init__(self, url: str, timeout_s: float = 600, keep_alive: str = "30m",
+    def __init__(self, url: str, timeout_s: float = 600, keep_alive: str = "30m", num_ctx: int = 8192,
                  transport: httpx.BaseTransport | None = None):
         """Create a backend.
 
@@ -119,10 +119,13 @@ class OllamaBackend:
             url: Ollama base URL, e.g. ``http://localhost:11434``.
             timeout_s: seconds to wait for one reply.
             keep_alive: how long Ollama keeps the model loaded after a call.
+            num_ctx: context window in tokens (prompt + reply). Ollama's default (4096) silently
+                drops the start of longer prompts, so it is always set explicitly.
             transport: optional httpx transport (tests pass a mock).
         """
         self.url = url.rstrip("/")
         self.keep_alive = keep_alive
+        self.num_ctx = num_ctx
         self._http = httpx.Client(timeout=timeout_s, transport=transport)
 
     @classmethod
@@ -134,7 +137,7 @@ class OllamaBackend:
         """
         cfg = load_config().get("ollama", {})
         return cls(cfg.get("url", "http://localhost:11434"), cfg.get("timeout_s", 600),
-                   cfg.get("keep_alive", "30m"))
+                   cfg.get("keep_alive", "30m"), cfg.get("num_ctx", 8192))
 
     def complete(self, *, agent_name: str, model: str, messages: list[dict[str, Any]],
                  temperature: float, max_tokens: int, json_mode: bool,
@@ -162,7 +165,7 @@ class OllamaBackend:
             "messages": messages,
             "stream": False,
             "keep_alive": self.keep_alive,
-            "options": {"temperature": temperature, "num_predict": max_tokens},
+            "options": {"temperature": temperature, "num_predict": max_tokens, "num_ctx": self.num_ctx},
         }
         if json_mode:
             payload["format"] = "json"
