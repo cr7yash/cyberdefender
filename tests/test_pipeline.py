@@ -7,8 +7,9 @@ import json
 import pytest
 
 from common.llm_client import FAKE_ENV
-from common.schemas import RunResult, TestFailure, TestReport
+from common.schemas import ArchitecturePlan, RunResult, TestFailure, TestReport
 from orchestrator.pipeline import (
+    _debug_files,
     _failure_groups,
     _plan_and_build,
     _repair,
@@ -160,6 +161,25 @@ def test_debugger_gets_only_one_files_failures_and_the_two_files_involved():
                                                                  ["tests/test_calc.py", "demo/calc.py"]]
     assert [[f["message"] for f in json.loads(a["failures_json"])] for a in fixes] == [["boom a"], ["boom b"]]
     assert len(run.result.test_rounds) == 2  # one repair round, then everything passed
+
+
+def test_debugger_also_gets_the_module_where_the_traceback_ends():
+    """The real-run case: test_cli imports cli -> rules -> blocklist, and the NameError is in blocklist."""
+    run = _Run("r", None, use_cache=True)
+    run.result.plan = ArchitecturePlan.model_validate({"entry_point": "pkg/cli.py", "modules": [
+        {"path": p, "purpose": "x", "functions": ["f() -> None"]}
+        for p in ["pkg/cli.py", "pkg/rules.py", "pkg/blocklist.py"]]})
+    run.test_to_module = {"tests/test_cli.py": "pkg/cli.py"}
+    message = ("tests/test_cli.py:5: in <module>\n    from pkg.cli import main\n"
+               "pkg/cli.py:7: in <module>\n    from pkg.rules import r\n"
+               "pkg/rules.py:5: in <module>\n    from pkg.blocklist import load\n"
+               "pkg/blocklist.py:3: in <module>\n    def load(p: str) -> Set[str]:\n"
+               "E   NameError: name 'Set' is not defined\n/usr/lib/python3.13/ast.py:54: in parse")
+    failures = [TestFailure(test="tests/test_cli.py", message=message)]
+    assert _debug_files(run, "tests/test_cli.py", failures) == ["tests/test_cli.py", "pkg/cli.py", "pkg/blocklist.py"]
+    # nothing extra when the traceback stays in the two files, and never more than MAX_DEBUG_FILES
+    plain = [TestFailure(test="tests/test_cli.py::t", message="pkg/cli.py:3: AssertionError")]
+    assert _debug_files(run, "tests/test_cli.py", plain) == ["tests/test_cli.py", "pkg/cli.py"]
 
 
 def test_failures_without_a_generated_test_file_are_not_sent_to_the_debugger():
