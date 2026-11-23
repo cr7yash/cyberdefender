@@ -7,10 +7,12 @@ import json
 import pytest
 
 from agents.codegen import HEADER
-from agents.debugger_agent import CUT_OFF_HINT, keep_header, repair, text_tool_calls
+import agents.debugger_agent as debugger
+from agents.debugger_agent import (CUT_OFF_HINT, json_problem, keep_header, repair, text_tool_calls,
+                                    was_cut_off)
 from common.llm_client import FAKE_ENV
 from common.mcp_client import MCPClient
-from common.schemas import DebugResult, TestFailure
+from common.schemas import DebugResult, TestFailure, Usage
 
 MODULE = "demo/greet.py"
 TEST = "tests/test_greet.py"
@@ -188,7 +190,13 @@ def test_replace_in_file_refuses_missing_or_repeated_text(fake_llm, run_folder):
     assert f"appears {TEST_CODE.count('greet')} times" in replies[1]
 
 
-def test_cut_off_tool_call_gets_a_hint_and_the_loop_goes_on(fake_llm, run_folder):
+@pytest.fixture
+def tiny_cap(monkeypatch):
+    """Make the debugger's token cap so small that FakeLLM's CUT_OFF_CALL reaches it."""
+    monkeypatch.setattr(debugger, "max_tokens_for", lambda agent: 10)
+
+
+def test_cut_off_tool_call_gets_a_hint_and_the_loop_goes_on(fake_llm, run_folder, tiny_cap):
     """Yash's case: a whole-file call cut off at the cap is answered with a hint, and the next edit lands."""
     fake = fake_llm({"debugger": [CUT_OFF_CALL,
                                   _call("replace_in_file", path=MODULE, old="'Hello '", new="'Hi '"),
@@ -200,7 +208,7 @@ def test_cut_off_tool_call_gets_a_hint_and_the_loop_goes_on(fake_llm, run_folder
     assert second[-2]["content"].endswith("…(cut off)") and len(second[-2]["content"]) < 320
 
 
-def test_repeated_cut_off_calls_stop_at_the_limit(fake_llm, run_folder):
+def test_repeated_cut_off_calls_stop_at_the_limit(fake_llm, run_folder, tiny_cap):
     """A model that keeps sending cut-off calls is stopped after max_tool_calls, every step counted."""
     fake_llm({"debugger": [CUT_OFF_CALL]})
     result, usage, _ = _repair(max_tool_calls=3)
@@ -216,3 +224,51 @@ def test_a_third_file_from_the_traceback_can_be_fixed(fake_llm, run_folder):
                            _call("run_pytest")]})
     result, _, _ = asyncio.run(repair("run1", FAILURES, [TEST, MODULE, "demo/words.py"], use_cache=False))
     assert result.tests_pass is True and [f.path for f in result.changed_files] == ["demo/words.py"]
+
+
+# Run 3: llama3.1:8b wrote a correct whole-file fix but escaped ' as \' (invalid in JSON).
+ESCAPED_QUOTE_CALL = ('{"name": "write_file", "parameters": {"path": "demo/greet.py", "content": '
+                      '"def greet(name):\\n    \\"\\"\\"Greet someone.\\"\\"\\"\\n    return \\\'Hi \\\' + name\\n"}}')
+
+
+def test_a_single_quote_escaped_with_a_backslash_is_accepted(fake_llm, run_folder):
+    """Run 3's whole-file fix with \\' in it is parsed and written, and the tests pass."""
+    assert "\\'" in ESCAPED_QUOTE_CALL
+    fake_llm({"debugger": [ESCAPED_QUOTE_CALL, _call("run_pytest")]})
+    result, _, _ = _repair()
+    assert result.tests_pass is True
+    assert "return 'Hi ' + name" in (run_folder / MODULE).read_text()
+
+
+def test_broken_json_under_the_cap_is_not_called_cut_off(fake_llm, run_folder):
+    """A finished but malformed call gets the parser's error, not the "cut off, no whole files" hint."""
+    broken = '{"name": "replace_in_file", "parameters": {"path": "demo/greet.py" "old": "x", "new": "y"}}'
+    fake = fake_llm({"debugger": [broken, _call("replace_in_file", path=MODULE, old="'Hello '", new="'Hi '"),
+                                  _call("run_pytest")]})
+    result, usage, _ = _repair()
+    assert result.tests_pass is True and usage.calls == 3
+    hint = fake.requests[1]["messages"][-1]["content"]
+    assert hint != CUT_OFF_HINT and hint.startswith("Your tool call was not valid JSON (Expecting ',' delimiter")
+
+
+def test_a_write_that_drops_a_function_is_refused(fake_llm, run_folder):
+    """Run 3: a "fix" that kept only one function parsed and was accepted; now it is refused."""
+    two = BUGGY + "\n\ndef wave(name):\n    \"\"\"Wave.\"\"\"\n    return 'o/ ' + name\n"
+    (run_folder / MODULE).write_text(two)
+    fake = fake_llm({"debugger": [_call("write_file", path=MODULE, content=FIXED_BODY), "done"]})
+    result, _, _ = _repair()
+    assert result.changed_files == [] and (run_folder / MODULE).read_text() == two
+    reply = [m["content"] for m in fake.requests[1]["messages"] if m["role"] == "tool"][0]
+    assert reply.startswith("error: not written, it removes wave from demo/greet.py")
+
+
+def test_lenient_json_and_cut_off_helpers():
+    """Python escapes and raw newlines parse; the cut-off check uses tokens, or the text on a cache hit."""
+    calls = text_tool_calls('{"name": "write_file", "arguments": {"path": "a.py", "content": "r\\d+ it\\\'s\nok"}}')
+    assert calls == [{"name": "write_file", "arguments": {"path": "a.py", "content": "r\\d+ it's\nok"}}]
+    assert text_tool_calls('{"name": "run_pytest", "arguments": "{}"}') == [{"name": "run_pytest", "arguments": {}}]
+    assert json_problem('{"a": 1}') == "" and json_problem("{'a': 1}").startswith("Expecting property name")
+    assert was_cut_off('{"name": "w', Usage(calls=1, completion_tokens=2048)) is True
+    assert was_cut_off('{"name": "w', Usage(calls=1, completion_tokens=535)) is False
+    assert was_cut_off('{"name": "w', Usage(cache_hits=1)) is True
+    assert was_cut_off('{"name": "w"}', Usage(cache_hits=1)) is False

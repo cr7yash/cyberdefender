@@ -12,10 +12,14 @@ failure messages, in the first prompt. Then the LLM (the tool-calling model from
 **bounded tool loop**: it picks ``read_file``, ``replace_in_file`` (a small exact edit, the cheap and
 reliable choice for an 8B model), ``write_file`` (a whole short file) or ``run_pytest``, and the agent
 forwards each call to the real MCP tool servers. It may fix the source module *or* the test, whichever
-is wrong. A tool call cut off at the token cap is answered with a hint to make a smaller edit instead
-of ending the loop. The loop stops when the failing tests pass, when the model stops calling tools, or
-after ``pipeline.max_tool_calls_per_round`` tool calls (a cut-off call counts as one). Every LLM step
-counts in usage, and every MCP call is in the trace. Only the given files can be read or written.
+is wrong. Tool calls written as JSON text are parsed leniently (``\\'`` and raw newlines inside strings
+are accepted, as ``llama3.1:8b`` writes them). A call that still does not parse is answered with a
+hint instead of ending the loop: "cut off, make a smaller edit" only when the reply reached the token
+cap, otherwise "not valid JSON" with the parser's error. A write that would remove a function or class
+the file already defines is refused. The loop stops when the failing tests pass, when the model stops
+calling tools, or after ``pipeline.max_tool_calls_per_round`` tool calls (an unparsable call counts as
+one). Every LLM step counts in usage, and every MCP call is in the trace. Only the given files can be
+read or written.
 """
 from __future__ import annotations
 
@@ -28,8 +32,9 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import ValidationError
 
-from agents.codegen import HEADER, add_future_annotations, add_missing_docstrings, strip_fences, syntax_problem
-from common.config import load_config
+from agents.codegen import (HEADER, add_future_annotations, add_missing_docstrings, defined_names, strip_fences,
+                            syntax_problem)
+from common.config import load_config, max_tokens_for
 from common.llm_client import LLMError, chat, tool_message
 from common.mcp_client import MCPClient, MCPToolError
 from common.schemas import AgentResult, DebugResult, FileArtifact, TestFailure, TestReport, Usage
@@ -70,13 +75,81 @@ TOOLS = [
 _TOOL_NAMES = {t["function"]["name"] for t in TOOLS}
 CUT_OFF_HINT = ("Your tool call was not valid JSON: it was cut off at the length limit, so nothing was done. "
                 "Do not send whole files. Use replace_in_file with a small change (a few lines).")
+INVALID_JSON_HINT = ("Your tool call was not valid JSON ({error}), so nothing was done. Send the call again as "
+                     "valid JSON: inside strings write a newline as \\n and a double quote as \\\", and do not "
+                     "escape single quotes.")
 _JSON_OBJECT = re.compile(r"\{.*\}", re.DOTALL)
+_ESCAPE = re.compile(r"\\(.)", re.DOTALL)
+_JSON_ESCAPES = set('"\\/bfnrtu')
+
+
+def _fix_escapes(text: str) -> str:
+    """Repair backslash escapes that Python allows but JSON does not.
+
+    ``\\'`` becomes ``'`` (llama3.1 escapes single quotes in code), and any other unknown escape such
+    as ``\\d`` in a regex keeps its backslash (``\\\\d``). Valid JSON escapes are left alone; pairs are
+    matched left to right, so ``\\\\'`` (an escaped backslash, then a quote) is not changed.
+
+    Args:
+        text: JSON text that failed to parse.
+
+    Returns:
+        The text with every escape valid for JSON.
+    """
+    def repair(match: re.Match[str]) -> str:
+        """Return the JSON form of one escape."""
+        char = match.group(1)
+        if char in _JSON_ESCAPES:
+            return match.group(0)
+        return "'" if char == "'" else "\\\\" + char
+    return _ESCAPE.sub(repair, text)
+
+
+def _load_json(text: str) -> Any:
+    """Parse JSON the way a local model writes it: raw newlines in strings and Python escapes allowed.
+
+    Args:
+        text: the JSON text.
+
+    Returns:
+        The parsed value.
+
+    Raises:
+        ValueError: if it does not parse even after :func:`_fix_escapes` (the error of the first try).
+    """
+    try:
+        return json.loads(text, strict=False)
+    except ValueError as first:
+        try:
+            return json.loads(_fix_escapes(text), strict=False)
+        except ValueError:
+            raise first from None
+
+
+def json_problem(text: str) -> str:
+    """Describe why the JSON in a reply does not parse.
+
+    Args:
+        text: the assistant's text.
+
+    Returns:
+        The parser's error (e.g. ``Expecting ',' delimiter: line 1 column 80``), or ``""`` if it parses.
+    """
+    match = _JSON_OBJECT.search(text or "")
+    if not match:
+        return "no JSON object found"
+    try:
+        _load_json(match.group(0))
+    except ValueError as exc:
+        return str(exc).split(" (char ")[0]
+    return ""
 
 
 def text_tool_calls(text: str) -> list[dict[str, Any]]:
     """Read tool calls a model wrote as JSON text instead of real ``tool_calls``.
 
-    Some local models answer ``{"name": "run_pytest", "arguments": {}}`` in the message text.
+    Some local models answer ``{"name": "run_pytest", "arguments": {}}`` in the message text. The
+    JSON is parsed leniently (see :func:`_load_json`), and arguments sent as a JSON string are decoded.
 
     Args:
         text: the assistant's text.
@@ -88,7 +161,7 @@ def text_tool_calls(text: str) -> list[dict[str, Any]]:
     if not match:
         return []
     try:
-        data = json.loads(match.group(0))
+        data = _load_json(match.group(0))
     except ValueError:
         return []
     items = data if isinstance(data, list) else [data]
@@ -96,8 +169,29 @@ def text_tool_calls(text: str) -> list[dict[str, Any]]:
     for item in items:
         if isinstance(item, dict) and item.get("name") in _TOOL_NAMES:
             args = item.get("arguments", item.get("parameters", {}))
+            if isinstance(args, str):
+                try:
+                    args = _load_json(args)
+                except ValueError:
+                    args = {}
             calls.append({"name": item["name"], "arguments": args if isinstance(args, dict) else {}})
     return calls
+
+
+def was_cut_off(text: str, usage: Usage) -> bool:
+    """Tell whether a reply stopped at the debugger's token cap.
+
+    Args:
+        text: the assistant's text.
+        usage: the reply's usage (a cache hit has no token counts).
+
+    Returns:
+        For a real call, whether it wrote as many tokens as the cap allows. For a cache hit, whether
+        the text stops before its JSON is closed.
+    """
+    if usage.calls:
+        return usage.completion_tokens >= max_tokens_for(AGENT)
+    return not strip_fences(text or "").rstrip().endswith(("}", "]"))
 
 
 def looks_like_tool_call(text: str) -> bool:
@@ -258,11 +352,16 @@ class _Session:
             code: its complete new content.
 
         Returns:
-            A short confirmation, or the syntax error (nothing is written then).
+            A short confirmation, or why nothing was written: a syntax error, or functions and classes
+            the file defines that the new content drops (run 3: a whole-file "fix" kept only one
+            function, and it parsed, so it was accepted).
         """
         problem = syntax_problem(code)
         if problem:
             return f"error: not written, {problem}"
+        if lost := sorted(defined_names(self.files[path]) - defined_names(code)):
+            return (f"error: not written, it removes {', '.join(lost)} from {path}; keep every existing "
+                    "function and class and change only what is wrong")
         await self.mcp.call("workspace", "write_file", {"run_id": self.run_id, "path": path, "content": code})
         self.files[path] = self.changed[path] = code
         self.dirty = True
@@ -309,11 +408,18 @@ async def repair(run_id: str, failures: list[TestFailure], paths: list[str], use
             usage = usage + reply.usage
             calls = reply.tool_calls or text_tool_calls(reply.text)
             if not calls and looks_like_tool_call(reply.text):
-                # A tool call cut off at the token cap (usually a whole file): say so and go on. It
-                # uses up one tool call, so the loop stays bounded.
+                # A tool call that does not parse: say why and go on. "Cut off" only when the reply hit
+                # the token cap (usually a whole file); otherwise the JSON itself is wrong. It uses up
+                # one tool call, so the loop stays bounded.
                 used += 1
-                history.append({"role": "assistant", "content": reply.text[:300] + " …(cut off)"})
-                history.append({"role": "user", "content": CUT_OFF_HINT})
+                if was_cut_off(reply.text, reply.usage):
+                    history.append({"role": "assistant", "content": reply.text[:300] + " …(cut off)"})
+                    history.append({"role": "user", "content": CUT_OFF_HINT})
+                else:
+                    history.append({"role": "assistant", "content": reply.text[:300]
+                                    + (" …" if len(reply.text) > 300 else "")})
+                    history.append({"role": "user",
+                                    "content": INVALID_JSON_HINT.format(error=json_problem(reply.text))})
                 continue
             if not calls:
                 break  # the model says it is done
