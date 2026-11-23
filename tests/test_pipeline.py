@@ -184,6 +184,37 @@ def test_cli_is_written_last_and_sees_every_other_module():
     assert [m["path"] for m in json.loads(coder_args[-1]["interfaces_json"])] == ["demo/calc.py", "demo/greet.py"]
 
 
+def test_every_coder_and_tester_gets_the_shared_records():
+    """The plan's records reach each module plan, so modules agree on dict keys; a shared record wins."""
+    event = "dict: timestamp (str), ip (str), event_type (str)"
+    calc = {**PLAN["modules"][0], "records": {"event": "dict: type (str)", "total": "int"}}
+    with_records = {**PLAN, "modules": [calc, PLAN["modules"][1]], "records": {"event": event}}
+
+    class _RecordsMCP(_RecordingMCP):
+        """Recording MCP whose architect returns shared records."""
+
+        async def call(self, server, tool, args):
+            """Answer design with the plan that has records, everything else as usual.
+
+            Args:
+                server: server short name.
+                tool: tool name.
+                args: tool arguments.
+
+            Returns:
+                The canned result.
+            """
+            if tool == "design":
+                self.calls.append((server, tool, args))
+                return {"result": with_records, "usage": {"calls": 1}}
+            return await super().call(server, tool, args)
+
+    mcp = _RecordsMCP()
+    asyncio.run(_plan_and_build(_Run("r", None, use_cache=False), mcp, "d", "r"))
+    sent = [json.loads(a["module_plan_json"])["records"] for s, t, a in mcp.calls if t in ("write_module", "write_tests")]
+    assert sent == [{"event": event, "total": "int"}] * 2 + [{"event": event}] * 2
+
+
 def test_debugger_gets_only_one_files_failures_and_the_two_files_involved():
     """Each fix call carries one test file's failures plus that test file and its module."""
     failing = {"passed": 0, "failed": 2, "failures": [
