@@ -135,10 +135,11 @@ LLM call and counts as a cache hit.
   failing tests pass. Every loop step's LLM call counts in usage, a tool call that does not parse
   included.
 - **Checks:** a write that does not parse, or that removes a function or class the file already
-  defines, is refused and the reason goes back to the model. A tool call that does not parse gets a
-  hint: "cut off, make a smaller edit" only when the reply reached the token cap, otherwise the JSON
-  error. After each `fix`, the orchestrator re-runs the tests and writes the old files back if fewer
-  tests pass or more error.
+  defines, is refused and the reason goes back to the model. Imports the write dropped but the code
+  still uses are put back, and the reply names them. A tool call that does not parse gets a hint:
+  "cut off, make a smaller edit" only when the reply reached the token cap, otherwise the JSON error.
+  After each `fix`, the orchestrator re-runs the tests and writes the old files back if fewer tests
+  pass, more error, or a failing test now hits a missing name (`NameError` or `ImportError`).
 - **Input:** the failures of one test file (trimmed) and the files involved: the test file, its module,
   and the module where the traceback ends when that is another one. Only these can be read or written.
 - **Output (`result`):** `{"changed_files": [FileArtifact, ...], "tests_pass": true}`
