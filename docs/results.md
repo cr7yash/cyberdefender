@@ -237,4 +237,34 @@ To do once P2 and P3 are merged: one cache-off CyberDefender run and one demo-mo
 and tokens per stage from `result.json` (`stage_seconds`, `usage_by_agent`).
 
 ## 4. Before/after optimisation
-To do in Y4.
+Every row is measured on a real run above, with the same inputs before and after; the section it
+comes from is in the last column.
+
+### Tokens and time
+| Change | Before | After | From |
+|---|---|---|---|
+| Requirements: one call per FR instead of one spec call | 1 call, 3,598 prompt + 3,072 output tok (cap), 183 s, **cut off, invalid JSON** | 12 calls, 6,242 + 3,435 tok, 286 s, all 31 criteria word for word | §1, §2 |
+| Architect prompt fixes (#9) | 0 of 4 plans valid; run 1: 2 calls, 61 s | 5 of 5 valid; run 2: 1 call, 18 s | §2 |
+| Tester: higher cap, shorter tests, keep what parses (#10, #12) | run 1: 625 s, 10,880 output tok, 2 of 4 files cut off | run 2: 257 s, 4,838 tok, none cut off | §2 |
+| Library frames hidden in failure messages | collection error ~1,500 chars | 232 chars | §2 |
+| Response cache (demo mode, 3 FRs) | cold: 1,043 s, 23 calls, 76,063 tok | warm: 194 s, 4 calls, 18,757 tok | §2 warm-cache |
+| Same failure gives the same message (no temp paths or addresses) | warm: 194 s, 4 calls, 18,757 tok | warm: **10 s, 0 calls, 0 tok** | §2 warm-cache |
+
+Demo-mode wall time went from 1,449 s (run 1) to 737 s (run 3), -49%. Run 4 took longer (1,158 s)
+because the debugger finally works: its tool calls parse, so it runs its full loop (612 s, 79% of the
+tokens). Each debugger step re-sends the whole conversation, so its prompt tokens grow with every
+tool call; it is now the main cost to cut.
+
+### Correctness
+| Change | Before | After | From |
+|---|---|---|---|
+| Keep running other test files after a collection error | runs 1-2: 0 / 0 / 3 (one broken file hid the rest) | run 3: 3 / 18 / 0, every test file runs | §2 |
+| Build modules CLI-last, each coder sees only earlier modules | run 2: every test file failed with a circular import | runs 3-4: no circular imports | §2 |
+| At most 3 failures per test file (was 10 in total) | `test_rules.py` sent 0 of its 8 failures | every failing file reaches the debugger | §2 run 3 |
+| Lenient tool-call parsing, "cut off" only at the cap (#17) | run 3: 0 of 4 tool calls parsed, 0 writes | run 4: 20 tool calls, 3 writes | §2 run 4 |
+| Undo a debugger change that makes tests worse (#15, #24) | cache-on runs: 3 passing → 0 or 1 | not triggered in run 4 (the counts never fell; #24 would have undone the dropped imports); covered by end-to-end tests | §2 run 4 |
+
+### Not better yet
+Generated tests passing has stayed at 3 of 21 since run 3. The remaining failures are dict-key
+mismatches between modules (`type` vs `event_type`, a missing `severity`). Shared records (#22, plus
+the architect, coder and tester prompts) target them; the final run will show whether they help.
