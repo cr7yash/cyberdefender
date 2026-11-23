@@ -128,3 +128,12 @@ def test_prompt_asks_for_one_short_test_per_criterion():
     """The system prompt limits the tester to one short test per criterion (long files got cut off)."""
     from agents.tester_agent import SYSTEM
     assert "exactly one short test" in SYSTEM and "no long fixtures" in SYSTEM
+
+
+def test_prompt_shows_the_shared_records():
+    """The tester builds its test data with the same keys the coder was given."""
+    event = "dict: type (str), user (str), src_ip (str), timestamp (datetime)"
+    prompt = build_prompt(MODULE.model_copy(update={"records": {"event": event}}), CRITERIA)
+    assert f"- event: {event}" in prompt
+    assert prompt.index("Shared records") < prompt.index("Acceptance criteria")
+    assert "Shared records" not in build_prompt(MODULE, CRITERIA)

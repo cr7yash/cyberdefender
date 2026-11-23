@@ -116,3 +116,15 @@ def test_undefined_names_are_retried(tmp_path, monkeypatch, output_dir):
     assert data["usage"]["calls"] == 2
     saved = (output_dir / "run1" / "demo" / "calc.py").read_text()
     assert "return a + b" in saved and "from __future__ import annotations" in saved
+
+
+EVENT = "dict: type (str), user (str), src_ip (str), timestamp (datetime)"
+
+
+def test_prompt_shows_the_shared_records_only_when_there_are_some():
+    """Run 3's key mismatch: the coder is told the exact keys of every shared dict."""
+    with_records = MODULE.model_copy(update={"records": {"event": EVENT}})
+    prompt = build_prompt(with_records, FEATURES, INTERFACES, entry_point=False)
+    assert "Shared records (dicts passed between modules), use exactly these keys:" in prompt
+    assert f"- event: {EVENT}" in prompt
+    assert "Shared records" not in build_prompt(MODULE, FEATURES, INTERFACES, entry_point=False)

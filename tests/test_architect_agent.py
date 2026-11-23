@@ -193,3 +193,30 @@ def test_module_with_main_becomes_the_entry_point(fake_llm):
     fake_llm({"architect": [{"text": {"entry_point": "demo/cli.py", "modules": modules}}]})
     plan, _ = build_plan(SPEC)
     assert plan.entry_point == "demo/greet.py" and len(plan.modules) == 2
+
+
+DICT_PLAN_MODULES = [
+    {"path": "demo/calc.py", "purpose": "math", "functions": ["add(a: int, b: int) -> int"], "features": ["FR1"]},
+    {"path": "demo/greet.py", "purpose": "greeting", "functions": ["greet(person: dict) -> str"],
+     "features": ["FR2"]},
+    PLAN["modules"][2]]
+
+
+def test_dict_signatures_without_records_are_retried(fake_llm):
+    """A plan that passes dicts must name their keys; the retry says so, and the records are kept."""
+    no_records = _with(modules=DICT_PLAN_MODULES)
+    fixed = _with(modules=DICT_PLAN_MODULES, records={" person ": " dict: name (str) ", "": "x"})
+    fake = fake_llm({"architect": [{"text": no_records}, {"text": fixed}]})
+    plan, usage = build_plan(SPEC)
+    assert usage.calls == 2 and plan.records == {"person": "dict: name (str)"}
+    assert "signatures pass dicts but records is empty" in fake.requests[1]["messages"][-1]["content"]
+
+
+def test_prompt_asks_for_records(fake_llm):
+    """The system prompt shows the records field and says the keys come from the criteria."""
+    fake = fake_llm({"architect": [{"text": PLAN}]})
+    plan, _ = build_plan(SPEC)
+    system = fake.requests[0]["messages"][0]["content"]
+    assert '"records": {"<record>": "dict: <key> (<type>), ..."}' in system
+    assert "field names and values the acceptance criteria give" in system
+    assert plan.records == {}
