@@ -130,7 +130,9 @@ Why this pattern and not agents talking to each other:
 4. **test_runner** runs all generated tests.
 5. **Repair loop**, at most 2 rounds: for each failing test file, **debugger** gets only those failures
    and the files involved. It runs a tool loop of at most 4 tool calls (read, edit, re-run). It may
-   fix the code or the test, whichever is wrong. All tests are re-run after each round.
+   fix the code or the test, whichever is wrong. After each fix that changed a file, all tests run
+   again; if fewer pass (or as many pass but more tests error, e.g. a file no longer imports), the
+   orchestrator writes the old files back and the progress line says why. All tests are re-run after each round.
 6. **test_runner** runs the generated app once with a sample command.
 7. **workspace** lists the files and builds the zip.
 
