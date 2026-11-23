@@ -13,8 +13,9 @@
 4. ``test_runner.run_pytest``
 5. repair loop, at most ``pipeline.max_repair_rounds``: one ``debugger.fix`` per failing test file,
    given only that file's failures and the files involved (the test, its module, and the run module
-   where the traceback ends, if that is another one), then a full
-   re-run. The report after every run is kept in ``RunResult.test_rounds``.
+   where the traceback ends, if that is another one). If a fix leaves fewer tests passing (or more
+   errors), its files are written back as they were. Then a full re-run; the report after every
+   run is kept in ``RunResult.test_rounds``.
 6. ``test_runner.run_app`` with a sample command, to show the generated code runs.
 7. ``workspace.list_files`` and ``workspace.zip_project``.
 
@@ -354,6 +355,75 @@ def _debug_files(run: _Run, test_file: str, failures: list[TestFailure]) -> list
     return files
 
 
+def _worse(new: TestReport, old: TestReport) -> bool:
+    """Tell whether a test report is worse than an earlier one.
+
+    Args:
+        new: the report after a change.
+        old: the report before it.
+
+    Returns:
+        True if fewer tests pass, or the same number pass with more errors (e.g. a module that no
+        longer imports).
+    """
+    return (new.passed, -new.errors) < (old.passed, -old.errors)
+
+
+async def _snapshot(run: _Run, mcp: MCPClient, paths: list[str]) -> dict[str, str]:
+    """Read the files a debugger call may change, so the change can be undone.
+
+    Args:
+        run: the run's state.
+        mcp: the orchestrator's MCP client.
+        paths: the files the debugger is given.
+
+    Returns:
+        path -> current content, for the files that exist (a module the coder failed to write is
+        left out; there is nothing to restore for it).
+    """
+    saved = {}
+    for path in paths:
+        try:
+            data = await mcp.call("workspace", "read_file", {"run_id": run.result.run_id, "path": path})
+        except MCPToolError:
+            continue
+        saved[path] = FileArtifact.model_validate(data).content
+    return saved
+
+
+async def _keep_if_not_worse(run: _Run, mcp: MCPClient, best: TestReport, saved: dict[str, str],
+                             changed: list[str]) -> TestReport:
+    """Re-run the tests after a debugger change and undo the change if the result got worse.
+
+    The real runs saw the debugger turn 3 passing tests into 0; with this check a repair round can
+    never leave the project worse than it found it.
+
+    Args:
+        run: the run's state.
+        mcp: the orchestrator's MCP client.
+        best: the best report so far in this round (the state before the change).
+        saved: file contents from before the change (see :func:`_snapshot`).
+        changed: files the debugger changed.
+
+    Returns:
+        The report for the files as they are now: the new one if the change is kept, else ``best``.
+    """
+    data = await run.tool(mcp, "tests", "test_runner", "run_pytest", {"run_id": run.result.run_id})
+    if data is None:
+        return best
+    check = TestReport.model_validate(data)
+    if not _worse(check, best):
+        return check
+    restored = [path for path in changed if path in saved]
+    for path in restored:
+        await run.tool(mcp, "debugger", "workspace", "write_file",
+                       {"run_id": run.result.run_id, "path": path, "content": saved[path]})
+    reason = (f"passing tests fell from {best.passed} to {check.passed}" if check.passed < best.passed
+              else f"errors rose from {best.errors} to {check.errors}")
+    run.progress("debugger", f"undid {', '.join(restored)}: {reason}")
+    return best
+
+
 async def _repair(run: _Run, mcp: MCPClient, max_rounds: int) -> None:
     """Debug failing tests for up to ``max_rounds`` rounds, re-running the full suite after each.
 
@@ -370,8 +440,10 @@ async def _repair(run: _Run, mcp: MCPClient, max_rounds: int) -> None:
         if not groups:
             run.progress("debugger", "Remaining failures point at no generated test file; nothing to repair")
             return
+        best = report
         for test_file, failures in groups.items():
             files = _debug_files(run, test_file, failures)
+            saved = await _snapshot(run, mcp, files)
             run.progress("debugger", f"Round {round_no}/{max_rounds}: fixing {len(failures)} failure(s) in {test_file}")
             fixed = await run.agent(mcp, "debugger", "fix", {
                 "run_id": run.result.run_id,
@@ -380,6 +452,8 @@ async def _repair(run: _Run, mcp: MCPClient, max_rounds: int) -> None:
             if fixed is not None:
                 changed = [f.path for f in DebugResult.model_validate(fixed).changed_files]
                 run.progress("debugger", f"changed {', '.join(changed) or 'nothing'}")
+                if changed:
+                    best = await _keep_if_not_worse(run, mcp, best, saved, changed)
         if await run.run_tests(mcp, f"after repair round {round_no}") is None:
             return
 
