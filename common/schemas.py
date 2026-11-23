@@ -100,7 +100,8 @@ class ModulePlan(BaseModel):
     """Plan for one source module, produced by the architect agent.
 
     The coder for this module gets the spec features listed in ``features`` plus the signatures
-    of every module in the plan (signatures only, never code).
+    of the modules built before it (signatures only, never code). The CLI is built last, so a
+    module can import only earlier ones and imports cannot form a cycle.
 
     Attributes:
         path: file path inside the generated project, e.g. ``cyberdefender/vault.py``.

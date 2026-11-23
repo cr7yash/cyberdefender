@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+from collections import Counter
 from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
@@ -25,7 +26,7 @@ from servers.paths import PathRejected, run_dir, safe_path
 server = MCPServer("test_runner", instructions="Run the tests and the CLI of one AI Coder run.",
                    log_level="WARNING")
 
-MAX_FAILURES = 10
+MAX_FAILURES_PER_FILE = 3  # the debugger works one test file at a time; 3 examples are enough
 MAX_MESSAGE_CHARS = 800
 MAX_OUTPUT_CHARS = 4000
 TIMEOUT_EXIT_CODE = 124
@@ -81,6 +82,10 @@ def _node_id(root: Path, classname: str, name: str) -> str:
 
 
 _FRAME_HEADER = re.compile(r"^(\S.*?):\d+: in \S+$")
+# Parts of a failure text that change on every run: pytest's numbered temp folder
+# (/var/folders/.../pytest-of-<user>/pytest-49/) and object addresses (<... object at 0x10b521d10>).
+_PYTEST_TMP = re.compile(r"[^\s'\"(]*/pytest-of-[^/\s]+/pytest-\d+/")
+_ADDRESS = re.compile(r" at 0x[0-9a-fA-F]+")
 
 
 def _clean_traceback(text: str, root: Path) -> str:
@@ -95,9 +100,12 @@ def _clean_traceback(text: str, root: Path) -> str:
         root: run folder (its absolute path is replaced by nothing, so paths read ``pkg/mod.py``).
 
     Returns:
-        The text without library frames, with a note saying how many were hidden.
+        The text without library frames, with a note saying how many were hidden. pytest's temp
+        folder reads ``<tmp>/`` and object addresses are dropped, so the same failure gives the same
+        text on every run (and the debugger's cached answer can be reused).
     """
     text = text.replace(f"{root.resolve()}/", "").replace(f"{root}/", "")
+    text = _ADDRESS.sub("", _PYTEST_TMP.sub("<tmp>/", text))
     kept: list[str] = []
     hidden = 0
     skipping = False
@@ -123,7 +131,7 @@ def _parse_junit(xml_path: Path, root: Path) -> TestReport:
         root: run folder.
 
     Returns:
-        Counts plus up to MAX_FAILURES trimmed failure messages.
+        Counts plus up to MAX_FAILURES_PER_FILE trimmed failure messages per test file.
     """
     tree = ET.parse(xml_path)
     suites = [tree.getroot()] if tree.getroot().tag == "testsuite" else list(tree.getroot())
@@ -131,16 +139,20 @@ def _parse_junit(xml_path: Path, root: Path) -> TestReport:
     failed = sum(int(s.get("failures", 0)) for s in suites)
     errors = sum(int(s.get("errors", 0)) for s in suites)
     skipped = sum(int(s.get("skipped", 0)) for s in suites)
-    failures = []
+    failures, per_file = [], Counter()
     for case in tree.iter("testcase"):
         problem = case.find("failure")
         if problem is None:
             problem = case.find("error")
-        if problem is None or len(failures) >= MAX_FAILURES:
+        if problem is None:
+            continue
+        test = _node_id(root, case.get("classname", ""), case.get("name", ""))
+        test_file = test.split("::", 1)[0]
+        per_file[test_file] += 1
+        if per_file[test_file] > MAX_FAILURES_PER_FILE:
             continue
         message = _clean_traceback((problem.text or "") or problem.get("message", ""), root)
-        failures.append(TestFailure(test=_node_id(root, case.get("classname", ""), case.get("name", "")),
-                                    message=_tail(message, MAX_MESSAGE_CHARS)))
+        failures.append(TestFailure(test=test, message=_tail(message, MAX_MESSAGE_CHARS)))
     return TestReport(passed=max(total - failed - errors - skipped, 0), failed=failed, errors=errors,
                       failures=failures)
 
