@@ -14,9 +14,10 @@
 4. ``test_runner.run_pytest``
 5. repair loop, at most ``pipeline.max_repair_rounds``: one ``debugger.fix`` per failing test file,
    given only that file's failures and the files involved (the test, its module, and the run module
-   where the traceback ends, if that is another one). If a fix leaves fewer tests passing (or more
-   errors), its files are written back as they were. Then a full re-run; the report after every
-   run is kept in ``RunResult.test_rounds``.
+   where the traceback ends, if that is another one). If a fix leaves fewer tests passing, more
+   errors, or a failing test that now hits a missing name (``NameError``, ``ImportError``), its files
+   are written back as they were. Then a full re-run; the report after every run is kept in
+   ``RunResult.test_rounds``.
 6. ``test_runner.run_app`` with a sample command, to show the generated code runs.
 7. ``workspace.list_files`` and ``workspace.zip_project``.
 
@@ -72,6 +73,7 @@ MAX_DEBUG_FILES = 3  # test file + its module + one more run file named in the t
 _FR_HEADING = re.compile(r"^#{1,6}\s*(FR\d+)\b", re.IGNORECASE)
 _ANY_HEADING = re.compile(r"^#{1,6}\s")
 _PY_PATH = re.compile(r"[\w./-]+\.py")
+_MISSING_NAME = re.compile(r"^E\s+(NameError|UnboundLocalError|ImportError|ModuleNotFoundError)\b", re.MULTILINE)
 
 
 def new_run_id() -> str:
@@ -357,18 +359,32 @@ def _debug_files(run: _Run, test_file: str, failures: list[TestFailure]) -> list
     return files
 
 
-def _worse(new: TestReport, old: TestReport) -> bool:
-    """Tell whether a test report is worse than an earlier one.
+def _why_worse(new: TestReport, old: TestReport) -> str:
+    """Tell whether a test report is worse than an earlier one, and why.
+
+    More passing tests always wins. At the same pass count, a change is worse if more tests error
+    (e.g. a module no longer imports) or if a failing test now hits a missing name: run 4's debugger
+    rewrote ``cli.py`` without ``import argparse``, and the CLI tests, failing already, went from
+    assertion errors to ``NameError`` with the counts unchanged.
 
     Args:
         new: the report after a change.
         old: the report before it.
 
     Returns:
-        True if fewer tests pass, or the same number pass with more errors (e.g. a module that no
-        longer imports).
+        The reason, e.g. ``"passing tests fell from 3 to 1"``, or ``""`` if the change is not worse.
     """
-    return (new.passed, -new.errors) < (old.passed, -old.errors)
+    if new.passed != old.passed:
+        return f"passing tests fell from {old.passed} to {new.passed}" if new.passed < old.passed else ""
+    if new.errors > old.errors:
+        return f"errors rose from {old.errors} to {new.errors}"
+    had = {f.test for f in old.failures if _MISSING_NAME.search(f.message)}
+    broken = [(f.test, m.group(1)) for f in new.failures
+              if f.test not in had and (m := _MISSING_NAME.search(f.message))]
+    if not broken:
+        return ""
+    more = f" (and {len(broken) - 1} more)" if len(broken) > 1 else ""
+    return f"{broken[0][0]} now fails with {broken[0][1]}{more}"
 
 
 async def _snapshot(run: _Run, mcp: MCPClient, paths: list[str]) -> dict[str, str]:
@@ -397,8 +413,8 @@ async def _keep_if_not_worse(run: _Run, mcp: MCPClient, best: TestReport, saved:
                              changed: list[str]) -> TestReport:
     """Re-run the tests after a debugger change and undo the change if the result got worse.
 
-    The real runs saw the debugger turn 3 passing tests into 0; with this check a repair round can
-    never leave the project worse than it found it.
+    The real runs saw the debugger turn 3 passing tests into 0, and drop imports from files whose
+    tests were already failing; :func:`_why_worse` catches both.
 
     Args:
         run: the run's state.
@@ -414,14 +430,13 @@ async def _keep_if_not_worse(run: _Run, mcp: MCPClient, best: TestReport, saved:
     if data is None:
         return best
     check = TestReport.model_validate(data)
-    if not _worse(check, best):
+    reason = _why_worse(check, best)
+    if not reason:
         return check
     restored = [path for path in changed if path in saved]
     for path in restored:
         await run.tool(mcp, "debugger", "workspace", "write_file",
                        {"run_id": run.result.run_id, "path": path, "content": saved[path]})
-    reason = (f"passing tests fell from {best.passed} to {check.passed}" if check.passed < best.passed
-              else f"errors rose from {best.errors} to {check.errors}")
     run.progress("debugger", f"undid {', '.join(restored)}: {reason}")
     return best
 

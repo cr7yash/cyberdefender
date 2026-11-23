@@ -14,7 +14,7 @@ from orchestrator.pipeline import (
     _failure_groups,
     _plan_and_build,
     _repair,
-    _worse,
+    _why_worse,
     _Run,
     main,
     new_run_id,
@@ -255,10 +255,44 @@ def test_a_debugger_change_that_breaks_passing_tests_is_undone(tmp_path, monkeyp
 def test_worse_means_fewer_passing_or_more_errors_at_the_same_pass_count():
     """A change is undone if fewer tests pass, or as many pass but more files fail to import."""
     before = TestReport(passed=3, failed=20, errors=0)
-    assert _worse(TestReport(passed=1, failed=22), before)
-    assert _worse(TestReport(passed=3, failed=19, errors=1), before)
-    assert not _worse(TestReport(passed=3, failed=20), before)
-    assert not _worse(TestReport(passed=4, failed=10, errors=9), before)  # more passing wins
+    assert _why_worse(TestReport(passed=1, failed=22), before) == "passing tests fell from 3 to 1"
+    assert _why_worse(TestReport(passed=3, failed=19, errors=1), before) == "errors rose from 0 to 1"
+    assert _why_worse(TestReport(passed=3, failed=20), before) == ""
+    assert _why_worse(TestReport(passed=4, failed=10, errors=9), before) == ""  # more passing wins
+
+
+def test_worse_also_means_a_failing_test_now_hits_a_missing_name():
+    """Run 4: a rewrite dropped `import argparse`; the CLI tests were failing already, so the counts
+    stayed the same, but they now failed with NameError. That counts as worse; an old one does not."""
+    def report(*messages):
+        """Build a report with one failing test per message (passed fixed at 3)."""
+        failures = [TestFailure(test=f"tests/test_cli.py::test_{i}", message=m) for i, m in enumerate(messages)]
+        return TestReport(passed=3, failed=len(failures), failures=failures)
+
+    assertion = "E       assert 'unknown command' in 'usage: ...'"
+    missing = "E       NameError: name 'argparse' is not defined"
+    assert _why_worse(report(assertion, assertion), report(assertion, assertion)) == ""
+    assert _why_worse(report(missing, assertion), report(assertion, assertion)) == \
+        "tests/test_cli.py::test_0 now fails with NameError"
+    assert _why_worse(report(missing, "E   ModuleNotFoundError: No module named 'x'"),
+                      report(assertion, assertion)) == "tests/test_cli.py::test_0 now fails with NameError (and 1 more)"
+    assert _why_worse(report(missing, assertion), report(missing, assertion)) == ""  # it was there before
+    better = TestReport(passed=4, failed=1, failures=[TestFailure(test="tests/test_cli.py::test_0", message=missing)])
+    assert _why_worse(better, report(assertion, assertion)) == ""  # more passing still wins
+
+
+def test_a_debugger_change_that_drops_an_import_is_undone(tmp_path, monkeypatch, output_dir):
+    """The failing greet test keeps failing, now with NameError: the old file is written back."""
+    drops_import = {"text": {"changed_files": [{"path": "demo/greet.py",
+                                                "content": "def greet(name):\n    return string.capwords('hi ') + name\n"}],
+                             "tests_pass": False}}
+    _script(tmp_path, monkeypatch, debugger=[drops_import])
+    messages = []
+    result = run_pipeline("A demo app", REQS, on_progress=lambda s, m: messages.append(m), run_id="run8",
+                          servers=STUBS, max_repair_rounds=1)
+    assert [(r.passed, r.failed) for r in result.test_rounds] == [(1, 1), (1, 1)]
+    assert (output_dir / "run8" / "demo" / "greet.py").read_text() == GREET["content"]
+    assert "undid demo/greet.py: tests/test_greet.py::test_fr2_ac1_greet now fails with NameError" in messages
 
 
 def test_debugger_also_gets_the_module_where_the_traceback_ends():

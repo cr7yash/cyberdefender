@@ -224,6 +224,8 @@ which is also why the app exits with `NameError: name 'argparse' is not defined`
 - The rollback (#15) compares the pass and error counts. The broken tests were failing already, and
   a `NameError` inside a test is a failure, not an error, so the counts stayed 3 / 18 / 0 and the
   change was kept.
+  **Fixed:** at the same pass count, the rollback now also undoes a change after which a failing
+  test newly fails with `NameError` or `ImportError` (a backup for the write guard).
 
 The remaining failures are the dict-key mismatch from run 3: the parser returns `{}` or
 `'type': 'Failed ...'` where the tests expect `'type': 'failed_login'`, and the rule engine's tests
