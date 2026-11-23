@@ -182,7 +182,53 @@ the new prompts; the replay then matched that run exactly.)
 
 Also seen in both cache-on runs: **the debugger made things worse**, from 3 passing tests to 0 or 1.
 Its edits to `alert_engine.py` broke tests that had passed.
-The orchestrator now undoes a debugger change that leaves fewer tests passing (PR #15); no real-model run with it has been recorded yet.
+The orchestrator now undoes a debugger change that leaves fewer tests passing (PR #15); run 4 below is the first real run with it.
+
+### Demo mode on main, after the debugger fixes (run 4, 2026-11-23)
+Same command, cache off, on `main` at `de7eba2`: the debugger parses llama's tool calls and refuses a
+write that drops a function or class (#17), failed agents report usage (#18), and the orchestrator
+undoes a fix that leaves fewer tests passing (#15). No shared records yet (#22 and the prompts are
+still open). 3 modules (`log_parser`, `rule_engine`, `cli`).
+
+| Stage | Run 3 s | Run 4 s | Run 4 calls | Run 4 prompt tok | Run 4 output tok |
+|---|---|---|---|---|---|
+| requirements | 78 | 68 | 4 | 2,807 | 1,100 |
+| architect | 18 | 43 | 2 (1 retry) | 2,283 | 762 |
+| coder | 123 | 176 | 4 (1 retry) | 2,298 | 3,408 |
+| tester | 246 | 253 | 3 | 1,499 | 4,916 |
+| debugger | 268 | 612 | 18 | 66,526 | 6,777 |
+| **Total** | **737** | **1,158 (~19 min)** | **31** | **75,413** | **16,963** |
+
+| Tests (passed / failed / errors) | Run 3 | Run 4 |
+|---|---|---|
+| initial | 3 / 18 / 0 | 3 / 18 / 0 |
+| after repair round 1 | 3 / 18 / 0 | 3 / 18 / 0 |
+| after repair round 2 | 3 / 18 / 0 | 3 / 18 / 0 |
+| app (`scan auth.log`) exit code | 2 | 1 |
+
+**The debugger now acts.** In run 3 none of its tool calls parsed, so it wrote nothing. In run 4 its
+6 `fix` calls made 20 tool calls (12 `read_file`, 5 `run_pytest`, 3 `write_file`) and changed
+`cli.py` once and `log_parser.py` twice. It is now 79% of the run's tokens (73,303 of 92,376), mostly
+prompt tokens, because each loop step re-sends the whole conversation.
+
+**But its writes dropped imports.** After round 0, the CLI and parser tests failed on wrong values
+(`assert 'unknown command' in "usage: ..."`, `{'type': 'Failed ...'} == {'type': 'failed_login', ...}`).
+After round 1, `cli.py` had lost `import argparse` and `log_parser.py` had lost `import re`, so the
+same tests failed with `NameError`. Round 2 put `re` back in `log_parser.py`; `cli.py` stayed broken,
+which is also why the app exits with `NameError: name 'argparse' is not defined`.
+
+**Why neither check caught it:**
+- The write guard (#17) compares functions and classes only. The model rewrote whole files, kept
+  every `def`, and left out the import lines. **Fix (P3, in ISSUES.md):** count imported names as
+  definitions too, so a write that drops `import argparse` is refused like one that drops a function.
+- The rollback (#15) compares the pass and error counts. The broken tests were failing already, and
+  a `NameError` inside a test is a failure, not an error, so the counts stayed 3 / 18 / 0 and the
+  change was kept.
+
+The remaining failures are the dict-key mismatch from run 3: the parser returns `{}` or
+`'type': 'Failed ...'` where the tests expect `'type': 'failed_login'`, and the rule engine's tests
+read `severity`, which its alerts do not have (`KeyError: 'severity'`). Shared records (#22 plus the
+architect, coder and tester prompts) target exactly this.
 
 ## 3. Full pipeline timing
 To do once P2 and P3 are merged: one cache-off CyberDefender run and one demo-mode run, with time
