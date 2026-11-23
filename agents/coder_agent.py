@@ -167,7 +167,7 @@ async def write_module(run_id: str, module_plan_json: str, spec_slice_json: str,
     prompt = build_prompt(module, features, interfaces, is_cli)
     code, usage = await _generate(prompt, module, use_cache)
     artifact = FileArtifact(path=module.path, content=finish_file(code, module.path, module.purpose))
-    trace = await save_file(AGENT, run_id, artifact)
+    trace = await save_file(AGENT, run_id, artifact, usage)
     return AgentResult(result=artifact.model_dump(), usage=usage, trace=trace)
 
 

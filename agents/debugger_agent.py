@@ -36,7 +36,7 @@ from agents.codegen import (HEADER, add_future_annotations, add_missing_docstrin
                             syntax_problem)
 from common.config import load_config, max_tokens_for
 from common.llm_client import LLMError, chat, tool_message
-from common.mcp_client import MCPClient, MCPToolError
+from common.mcp_client import MCPClient, MCPToolError, agent_error
 from common.schemas import AgentResult, DebugResult, FileArtifact, TestFailure, TestReport, Usage
 
 AGENT = "debugger"
@@ -383,7 +383,7 @@ async def repair(run_id: str, failures: list[TestFailure], paths: list[str], use
         (DebugResult, usage of every LLM step, trace of every MCP call the agent made).
 
     Raises:
-        ToolError: if the LLM cannot be reached.
+        ToolError: if the LLM cannot be reached; it carries the usage of the steps already made.
     """
     limit = max_tool_calls if max_tool_calls is not None else \
         int(load_config().get("pipeline", {}).get("max_tool_calls_per_round", 4))
@@ -404,7 +404,7 @@ async def repair(run_id: str, failures: list[TestFailure], paths: list[str], use
                 reply = await anyio.to_thread.run_sync(
                     lambda: chat(SYSTEM, "", AGENT, tools=TOOLS, messages=history, use_cache=use_cache))
             except LLMError as exc:
-                raise ToolError(f"{AGENT}: {exc}") from exc
+                raise agent_error(f"{AGENT}: {exc}", usage) from exc
             usage = usage + reply.usage
             calls = reply.tool_calls or text_tool_calls(reply.text)
             if not calls and looks_like_tool_call(reply.text):

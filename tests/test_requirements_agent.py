@@ -10,7 +10,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from agents.requirements_agent import build_spec, split_requirements
 from common.config import REPO_ROOT
 from common.llm_client import FAKE_ENV
-from common.mcp_client import MCPClient
+from common.mcp_client import MCPClient, _split_usage
 from common.schemas import Spec
 
 REQS = """<!-- Author: someone -->
@@ -163,3 +163,13 @@ def test_repeated_criterion_id_is_retried(fake_llm):
     spec, usage = build_spec("A demo app.", REQS)
     assert usage.calls == 4 and len(spec.features[0].acceptance_criteria) == 2
     assert "['FR1-AC1'] appear more than once" in _user_messages(fake)[2]
+
+
+def test_a_failed_feature_call_carries_all_usage_so_far(fake_llm):
+    """The ToolError carries the overview call and both attempts of the failing FR (agent_error)."""
+    empty = {**FR1, "acceptance_criteria": []}
+    fake_llm({"requirements": [{"text": OVERVIEW}, {"text": empty}]})
+    with pytest.raises(ToolError) as caught:
+        build_spec("A demo app.", REQS)
+    message, usage = _split_usage(str(caught.value))
+    assert usage is not None and usage.calls == 3 and "[usage" not in message

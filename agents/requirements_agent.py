@@ -216,7 +216,8 @@ def build_spec(description: str, requirements: str, use_cache: bool = True) -> t
     features: list[Feature] = []
     for fr_id, section in sections.features.items():
         user = (f"Shared notes:\n{notes}\n\n" if notes else "") + f"Requirement:\n{section}"
-        feature, used = ask_json(FEATURE_SYSTEM, user, AGENT, _check_feature(fr_id, section), use_cache)
+        feature, used = ask_json(FEATURE_SYSTEM, user, AGENT, _check_feature(fr_id, section), use_cache,
+                                 spent=usage)
         features.append(feature)
         usage = usage + used
     spec = Spec(app_name=overview.app_name, summary=overview.summary, features=features,
