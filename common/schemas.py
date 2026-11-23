@@ -108,12 +108,16 @@ class ModulePlan(BaseModel):
         purpose: one-line purpose.
         functions: exact public signatures without ``def``, e.g. ``add(name: str, secret: str) -> None``.
         features: ids of the features this module implements, e.g. ``["FR6"]``.
+        records: dict shapes this module reads or writes, by name, e.g.
+            ``{"event": "dict: timestamp (str), ip (str), event_type (str)"}``. The orchestrator adds the
+            plan's shared records before the coder and tester see it, so every module uses the same keys.
     """
 
     path: str
     purpose: str
     functions: list[str] = Field(default_factory=list)
     features: list[str] = Field(default_factory=list)
+    records: dict[str, str] = Field(default_factory=dict)
 
 
 class ArchitecturePlan(BaseModel):
@@ -122,10 +126,13 @@ class ArchitecturePlan(BaseModel):
     Attributes:
         modules: every module to generate.
         entry_point: path of the CLI module, e.g. ``cyberdefender/cli.py``.
+        records: dicts passed between modules, by name, with their exact keys and value types taken
+            from the acceptance criteria (same format as ``ModulePlan.records``).
     """
 
     modules: list[ModulePlan]
     entry_point: str
+    records: dict[str, str] = Field(default_factory=dict)
 
 
 class FileArtifact(BaseModel):

@@ -9,7 +9,8 @@
 3. per module, CLI last: ``coder.write_module`` and ``tester.write_tests`` (the agents save files
    themselves through the workspace server). Each coder gets only its module's features plus the
    signatures of the modules before it (so imports cannot form a cycle); each tester gets only its
-   module's acceptance criteria.
+   module's acceptance criteria. Both get the plan's shared ``records`` in the module plan, so modules
+   agree on the keys of the dicts they pass each other.
 4. ``test_runner.run_pytest``
 5. repair loop, at most ``pipeline.max_repair_rounds``: one ``debugger.fix`` per failing test file,
    given only that file's failures and the files involved (the test, its module, and the run module
@@ -292,7 +293,8 @@ async def _plan_and_build(run: _Run, mcp: MCPClient, description: str, requireme
         interfaces = json.dumps([{"path": m.path, "functions": m.functions} for m in plan.modules[:i - 1]])
         features = _features_for(spec, module.features)
         criteria = [ac for f in features for ac in f["acceptance_criteria"]]
-        module_json = module.model_dump_json()
+        # Shared records win over a module's own, so a dict passed between modules has one set of keys.
+        module_json = module.model_copy(update={"records": {**module.records, **plan.records}}).model_dump_json()
         run.progress("coder", f"[{i}/{len(plan.modules)}] writing {module.path}")
         source = await run.agent(mcp, "coder", "write_module", {
             "run_id": rid, "module_plan_json": module_json,
