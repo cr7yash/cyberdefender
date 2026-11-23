@@ -120,10 +120,20 @@ LLM call and counts as a cache hit.
 - **Role:** repairs failing tests. It may fix the source file or the test file, whichever is wrong.
 - **Exposes:** `fix(run_id, failures_json, file_paths_json, use_cache=True) -> AgentResult`
 - **Calls (chosen by the LLM in a tool loop):** `workspace.read_file`, `workspace.write_file`,
-  `test_runner.run_pytest` (only the failing tests).
+  `test_runner.run_pytest` (only the failing tests). The LLM sees four tools: `read_file`,
+  `replace_in_file` (a small exact edit; the old text must appear once in the file), `write_file` (a
+  whole short file) and `run_pytest`. `replace_in_file` is done by the agent and saved with
+  `workspace.write_file`.
 - **Limits:** at most 4 tool calls per round and 2 rounds per run (`config.yaml`); stops early when the
-  failing tests pass. Every loop step's LLM call counts in usage.
-- **Input:** only the failing test output (trimmed) and the file names involved.
+  failing tests pass. Every loop step's LLM call counts in usage, a tool call that does not parse
+  included.
+- **Checks:** a write that does not parse, or that removes a function or class the file already
+  defines, is refused and the reason goes back to the model. A tool call that does not parse gets a
+  hint: "cut off, make a smaller edit" only when the reply reached the token cap, otherwise the JSON
+  error. After each `fix`, the orchestrator re-runs the tests and writes the old files back if fewer
+  tests pass or more error.
+- **Input:** the failures of one test file (trimmed) and the files involved: the test file, its module,
+  and the module where the traceback ends when that is another one. Only these can be read or written.
 - **Output (`result`):** `{"changed_files": [FileArtifact, ...], "tests_pass": true}`
 
 ## Tool servers
@@ -142,7 +152,7 @@ LLM call and counts as a cache hit.
 - **Exposes:**
   - `run_pytest(run_id, test_ids=None, timeout_s=60) -> TestReport`:
     `{"passed": 18, "failed": 2, "errors": 0, "failures": [{"test": "tests/test_vault.py::test_fr6_ac3_wrong_master", "message": "..."}]}`
-    (at most 10 failures, each trimmed to 800 characters).
+    (at most 3 failures per test file, each trimmed to 800 characters).
   - `run_app(run_id, entry_point, args, timeout_s=30) -> {"exit_code": 0, "stdout": "...", "stderr": "..."}`:
     runs `python -m <entry_point as module>` from the run folder (`cyberdefender/cli.py` runs
     `python -m cyberdefender.cli`). The orchestrator passes `ArchitecturePlan.entry_point`, so the
@@ -201,7 +211,7 @@ sequenceDiagram
     opt tests failed (at most 2 rounds)
         O->>D: fix(failures, file paths)
         loop at most 4 tool calls, LLM picks each
-            D->>W: read_file / write_file
+            D->>W: read_file / write_file (write_file also for replace_in_file)
             D->>X: run_pytest(failing tests)
         end
         D-->>O: changed files + usage + trace
