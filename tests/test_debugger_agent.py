@@ -5,13 +5,14 @@ import asyncio
 import json
 
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError
 
 from agents.codegen import HEADER
 import agents.debugger_agent as debugger
 from agents.debugger_agent import (CUT_OFF_HINT, json_problem, keep_header, repair, text_tool_calls,
                                     was_cut_off)
-from common.llm_client import FAKE_ENV
-from common.mcp_client import MCPClient
+from common.llm_client import FAKE_ENV, LLMError
+from common.mcp_client import MCPClient, _split_usage
 from common.schemas import DebugResult, TestFailure, Usage
 
 MODULE = "demo/greet.py"
@@ -272,3 +273,21 @@ def test_lenient_json_and_cut_off_helpers():
     assert was_cut_off('{"name": "w', Usage(calls=1, completion_tokens=535)) is False
     assert was_cut_off('{"name": "w', Usage(cache_hits=1)) is True
     assert was_cut_off('{"name": "w"}', Usage(cache_hits=1)) is False
+
+
+def test_an_unreachable_llm_mid_loop_keeps_the_usage_of_earlier_steps(fake_llm, run_folder, monkeypatch):
+    """If the LLM fails on step 2, the ToolError still carries step 1's usage (agent_error)."""
+    fake_llm({"debugger": [_call("read_file", path=MODULE)]})
+    real_chat, steps = debugger.chat, []
+
+    def flaky_chat(*args, **kwargs):
+        """Answer the first step, then fail like a stopped Ollama."""
+        steps.append(1)
+        if len(steps) > 1:
+            raise LLMError("connection refused")
+        return real_chat(*args, **kwargs)
+    monkeypatch.setattr(debugger, "chat", flaky_chat)
+    with pytest.raises(ToolError) as caught:
+        _repair()
+    message, usage = _split_usage(str(caught.value))
+    assert message == "debugger: connection refused" and usage.calls == 1

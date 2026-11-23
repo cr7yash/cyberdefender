@@ -179,7 +179,7 @@ async def write_tests(run_id: str, module_plan_json: str, acceptance_criteria_js
         lambda: generate_python(SYSTEM, prompt, AGENT, check, use_cache))
     path = path_for_tests(module.path)
     artifact = FileArtifact(path=path, content=finish_file(code, path, f"tests for {module.path}"))
-    trace = await save_file(AGENT, run_id, artifact)
+    trace = await save_file(AGENT, run_id, artifact, usage)
     return AgentResult(result=artifact.model_dump(), usage=usage, trace=trace)
 
 

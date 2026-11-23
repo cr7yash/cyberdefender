@@ -3,6 +3,9 @@
 """Tests for agents/codegen.py. No Ollama needed."""
 import ast
 
+import pytest
+from mcp.server.mcpserver.exceptions import ToolError
+
 from agents.codegen import (
     HEADER,
     add_missing_docstrings,
@@ -16,6 +19,7 @@ from agents.codegen import (
     syntax_problem,
     undefined_names,
 )
+from common.mcp_client import _split_usage
 
 SOURCE = '''import os
 
@@ -131,3 +135,12 @@ def test_future_annotations_make_annotation_only_names_harmless():
     scope = {}
     exec(compile(done, "a.py", "exec"), scope)
     assert scope["f"]() == set()
+
+
+def test_no_code_at_all_raises_with_the_usage_spent(fake_llm):
+    """An empty reply (it parses, so it is not retried) ends in a ToolError carrying its call (agent_error)."""
+    fake_llm({"coder": [""]})
+    with pytest.raises(ToolError) as caught:
+        generate_python("sys", "user", "coder", lambda code: [])
+    message, usage = _split_usage(str(caught.value))
+    assert message == "coder: the model returned no code" and usage.calls == 1

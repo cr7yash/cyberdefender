@@ -12,9 +12,9 @@ import json
 from collections.abc import Callable
 from typing import Any, TypeVar
 
-from mcp.server.mcpserver.exceptions import ToolError
 
 from common.llm_client import LLMError, chat
+from common.mcp_client import agent_error
 from common.schemas import Usage
 
 T = TypeVar("T")
@@ -44,7 +44,7 @@ def _parse(text: str) -> Any:
 
 
 def ask_json(system: str, user: str, agent: str, validate: Callable[[Any], T],
-             use_cache: bool = True, retries: int = 1) -> tuple[T, Usage]:
+             use_cache: bool = True, retries: int = 1, spent: Usage | None = None) -> tuple[T, Usage]:
     """Ask for JSON and return the validated value, retrying with the error message.
 
     Args:
@@ -55,13 +55,17 @@ def ask_json(system: str, user: str, agent: str, validate: Callable[[Any], T],
             ``ValidationError`` and :class:`ReplyInvalid` included) when it is not acceptable.
         use_cache: passed to ``chat()``.
         retries: extra attempts after the first one.
+        spent: usage the caller already spent on earlier calls; it is added to the usage carried by
+            the error, so a failed agent's whole usage is still counted (see ``agent_error``).
 
     Returns:
         (validated value, usage of every call made).
 
     Raises:
-        ToolError: if the LLM cannot be reached, or no attempt produced a valid reply.
+        ToolError: if the LLM cannot be reached, or no attempt produced a valid reply. It carries
+            ``spent`` plus the usage of this call's attempts.
     """
+    spent = spent or Usage()
     usage = Usage()
     message = user
     error = ""
@@ -69,7 +73,7 @@ def ask_json(system: str, user: str, agent: str, validate: Callable[[Any], T],
         try:
             reply = chat(system, message, agent, json_mode=True, use_cache=use_cache)
         except LLMError as exc:
-            raise ToolError(f"{agent}: {exc}") from exc
+            raise agent_error(f"{agent}: {exc}", spent + usage) from exc
         usage = usage + reply.usage
         try:
             return validate(_parse(reply.text)), usage
@@ -77,4 +81,4 @@ def ask_json(system: str, user: str, agent: str, validate: Callable[[Any], T],
             error = " ".join(str(exc).split())[:300] or type(exc).__name__
             message = (f"{user}\n\nYour previous reply was rejected: {error}\n"
                        "Reply again with valid JSON only, following the format exactly.")
-    raise ToolError(f"{agent}: no valid JSON after {retries + 1} attempts ({error})")
+    raise agent_error(f"{agent}: no valid JSON after {retries + 1} attempts ({error})", spent + usage)
