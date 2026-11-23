@@ -96,7 +96,9 @@ def test_a_broken_test_file_does_not_hide_the_other_files_results():
 
 def test_collection_errors_keep_only_run_frames_and_relative_paths():
     """Library frames (pytest, importlib) are hidden; the run's frames, the E lines and short paths stay."""
-    root = _project(extra={"demo/bad.py": "def f() -> Set[str]:\n    return set()\n",
+    # The undefined name is in the module body, not an annotation: Python 3.14 no longer evaluates
+    # annotations at import (PEP 649), so only a body statement fails on every version.
+    root = _project(extra={"demo/bad.py": "BLOCK = Set()\n\ndef f():\n    return set()\n",
                            "tests/test_syntax.py": "x = 'unterminated\n",
                            "tests/test_name.py": "from demo.bad import f\n\ndef test_f():\n    assert f()\n"})
     by_test = {f.test: f.message for f in tr.run_pytest("r1").failures}
