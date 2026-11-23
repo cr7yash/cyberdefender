@@ -251,6 +251,17 @@ def test_broken_json_under_the_cap_is_not_called_cut_off(fake_llm, run_folder):
     assert hint != CUT_OFF_HINT and hint.startswith("Your tool call was not valid JSON (Expecting ',' delimiter")
 
 
+def test_a_write_that_drops_a_function_is_refused(fake_llm, run_folder):
+    """Run 3: a "fix" that kept only one function parsed and was accepted; now it is refused."""
+    two = BUGGY + "\n\ndef wave(name):\n    \"\"\"Wave.\"\"\"\n    return 'o/ ' + name\n"
+    (run_folder / MODULE).write_text(two)
+    fake = fake_llm({"debugger": [_call("write_file", path=MODULE, content=FIXED_BODY), "done"]})
+    result, _, _ = _repair()
+    assert result.changed_files == [] and (run_folder / MODULE).read_text() == two
+    reply = [m["content"] for m in fake.requests[1]["messages"] if m["role"] == "tool"][0]
+    assert reply.startswith("error: not written, it removes wave from demo/greet.py")
+
+
 def test_lenient_json_and_cut_off_helpers():
     """Python escapes and raw newlines parse; the cut-off check uses tokens, or the text on a cache hit."""
     calls = text_tool_calls('{"name": "write_file", "arguments": {"path": "a.py", "content": "r\\d+ it\\\'s\nok"}}')

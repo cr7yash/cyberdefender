@@ -15,7 +15,8 @@ forwards each call to the real MCP tool servers. It may fix the source module *o
 is wrong. Tool calls written as JSON text are parsed leniently (``\\'`` and raw newlines inside strings
 are accepted, as ``llama3.1:8b`` writes them). A call that still does not parse is answered with a
 hint instead of ending the loop: "cut off, make a smaller edit" only when the reply reached the token
-cap, otherwise "not valid JSON" with the parser's error. The loop stops when the failing tests pass, when the model stops
+cap, otherwise "not valid JSON" with the parser's error. A write that would remove a function or class
+the file already defines is refused. The loop stops when the failing tests pass, when the model stops
 calling tools, or after ``pipeline.max_tool_calls_per_round`` tool calls (an unparsable call counts as
 one). Every LLM step counts in usage, and every MCP call is in the trace. Only the given files can be
 read or written.
@@ -31,7 +32,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import ValidationError
 
-from agents.codegen import (HEADER, add_future_annotations, add_missing_docstrings, strip_fences,
+from agents.codegen import (HEADER, add_future_annotations, add_missing_docstrings, defined_names, strip_fences,
                             syntax_problem)
 from common.config import load_config, max_tokens_for
 from common.llm_client import LLMError, chat, tool_message
@@ -351,11 +352,16 @@ class _Session:
             code: its complete new content.
 
         Returns:
-            A short confirmation, or the syntax error (nothing is written then).
+            A short confirmation, or why nothing was written: a syntax error, or functions and classes
+            the file defines that the new content drops (run 3: a whole-file "fix" kept only one
+            function, and it parsed, so it was accepted).
         """
         problem = syntax_problem(code)
         if problem:
             return f"error: not written, {problem}"
+        if lost := sorted(defined_names(self.files[path]) - defined_names(code)):
+            return (f"error: not written, it removes {', '.join(lost)} from {path}; keep every existing "
+                    "function and class and change only what is wrong")
         await self.mcp.call("workspace", "write_file", {"run_id": self.run_id, "path": path, "content": code})
         self.files[path] = self.changed[path] = code
         self.dirty = True
