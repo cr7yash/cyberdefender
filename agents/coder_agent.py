@@ -59,6 +59,24 @@ def module_import(path: str) -> str:
     return path.removesuffix(".py").replace("/", ".")
 
 
+def records_lines(records: dict[str, str]) -> list[str]:
+    """Write the plan's shared records as prompt lines, so every module uses the same dict keys.
+
+    Run 3: one module wrote ``type`` and another read ``event_type``, and a coder wrote ``alert_level``
+    while its tester read ``severity``. The architect now names each shared dict's keys once.
+
+    Args:
+        records: record name -> shape, e.g. ``{"event": "dict: type (str), user (str)"}``.
+
+    Returns:
+        A heading and one line per record; empty when there are none.
+    """
+    if not records:
+        return []
+    return ["\nShared records (dicts passed between modules), use exactly these keys:",
+            *(f"- {name}: {shape}" for name, shape in records.items())]
+
+
 def build_prompt(module: ModulePlan, features: list[Feature], interfaces: list[dict], entry_point: bool) -> str:
     """Write the user prompt for one module.
 
@@ -76,6 +94,7 @@ def build_prompt(module: ModulePlan, features: list[Feature], interfaces: list[d
     lines += [f"- {sig}" for sig in module.functions]
     if entry_point:
         lines.append("This module is the CLI entry point.")
+    lines += records_lines(module.records)
     for feature in features:
         lines.append(f"\n{feature.id} {feature.name}: {feature.description}".rstrip(": "))
         lines += [f"- {ac.id}: {ac.text}" for ac in feature.acceptance_criteria]

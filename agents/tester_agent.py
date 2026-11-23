@@ -23,7 +23,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import ValidationError
 
 from agents.codegen import finish_file, generate_python, save_file, undefined_names
-from agents.coder_agent import module_import
+from agents.coder_agent import module_import, records_lines
 from common.schemas import AcceptanceCriterion, AgentResult, FileArtifact, ModulePlan
 
 AGENT = "tester"
@@ -72,7 +72,7 @@ def build_prompt(module: ModulePlan, criteria: list[AcceptanceCriterion]) -> str
     """Write the user prompt for one module's tests.
 
     Args:
-        module: the module's plan (path, purpose, signatures).
+        module: the module's plan (path, purpose, signatures, shared records).
         criteria: its acceptance criteria.
 
     Returns:
@@ -81,6 +81,7 @@ def build_prompt(module: ModulePlan, criteria: list[AcceptanceCriterion]) -> str
     lines = [f"Module under test: {module.path} (import as {module_import(module.path)})",
              f"Purpose: {module.purpose}", "Signatures:"]
     lines += [f"- {sig}" for sig in module.functions]
+    lines += records_lines(module.records)
     lines.append("\nAcceptance criteria:")
     lines += [f"- {ac.id}: {ac.text}" for ac in criteria]
     return "\n".join(lines)

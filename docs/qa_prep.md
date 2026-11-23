@@ -132,11 +132,13 @@ re-runs the failing tests to check.
 **14. What stops the debugger from making things worse?** *(Praharsha)*
 Three checks:
 - A write that doesn't parse, or that removes a function or class the file already has, is refused,
-  and the model is told why.
-- After every `fix`, the orchestrator re-runs all tests. If fewer pass, or more error, it writes the
-  old files back.
+  and the model is told why. If a write drops imports the code still uses (run 4 lost `import re`),
+  they are put back.
+- After every `fix`, the orchestrator re-runs all tests. If fewer pass, more error, or a failing test
+  now hits a missing name (`NameError`, `ImportError`), it writes the old files back.
 - Edits go only to the files the orchestrator passed in.
-*Proof:* `agents/debugger_agent.py` (`_save`), `orchestrator/pipeline.py` (`_keep_if_not_worse`).
+*Proof:* `agents/debugger_agent.py` (`_save`), `agents/codegen.py` (`restore_imports`),
+`orchestrator/pipeline.py` (`_keep_if_not_worse`).
 
 **15. Why small edits (`replace_in_file`) instead of rewriting files?** *(Praharsha)*
 A whole file in one JSON tool call often hit the token cap and arrived cut off. A small exact edit
@@ -224,6 +226,8 @@ offline with sample files.
 - **Yash:** LLM client and usage, MCP client and trace, tool servers, orchestrator, CLI, runs and
   results.
 - **Praharsha:** inputs, agent design, all five agents, UI, demo and Q&A docs.
-One branch per task, PRs reviewed and merged by the other person. Bugs in each other's files went
-into issues or review comments, not direct edits.
+One branch per task and a pull request for every change. Most PRs were reviewed and merged by the
+other person; near the end Yash merged some of his own to keep the test runs moving and asked for a
+review afterwards. Bugs in each other's files went into `ISSUES.md` or review comments, not direct
+edits.
 *Proof:* `PLAN.md` §4, GitHub PR history.

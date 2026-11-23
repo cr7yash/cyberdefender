@@ -291,3 +291,17 @@ def test_an_unreachable_llm_mid_loop_keeps_the_usage_of_earlier_steps(fake_llm, 
         _repair()
     message, usage = _split_usage(str(caught.value))
     assert message == "debugger: connection refused" and usage.calls == 1
+
+
+def test_a_write_that_drops_a_used_import_gets_it_back(fake_llm, run_folder):
+    """ISSUES.md reproduction (run 4): the fix is written, with the dropped `import re` put back."""
+    with_re = BUGGY.replace("def greet", "import re\n\n\ndef greet").replace(
+        "return 'Hello ' + name", "return re.sub('^', 'Hello ', name)")
+    (run_folder / MODULE).write_text(with_re)
+    fixed = "def greet(name):\n    \"\"\"Greet someone.\"\"\"\n    return re.sub('^', 'Hi ', name)\n"
+    fake = fake_llm({"debugger": [_call("write_file", path=MODULE, content=fixed), _call("run_pytest")]})
+    result, _, _ = _repair()
+    assert result.tests_pass is True
+    assert "import re\n" in (run_folder / MODULE).read_text()
+    reply = [m["content"] for m in fake.requests[1]["messages"] if m["role"] == "tool"][0]
+    assert reply.endswith("; put back the imports of re that the edit dropped")

@@ -13,6 +13,7 @@ from agents.codegen import (
     finish_file,
     generate_python,
     missing_docstrings,
+    restore_imports,
     salvage_prefix,
     signature_name,
     strip_fences,
@@ -144,3 +145,24 @@ def test_no_code_at_all_raises_with_the_usage_spent(fake_llm):
         generate_python("sys", "user", "coder", lambda code: [])
     message, usage = _split_usage(str(caught.value))
     assert message == "coder: the model returned no code" and usage.calls == 1
+
+
+def test_restore_imports_puts_back_only_dropped_imports_still_in_use():
+    """Run 4: a rewrite dropped `import re` and `import argparse`; used ones come back, unused stay out."""
+    old = ('"""Doc."""\nfrom __future__ import annotations\n\nimport re\nimport argparse as ap\n'
+           "from pathlib import Path, PurePath\nimport os\n\n\ndef f():\n    return re.escape('a'), ap, Path\n")
+    new = '"""Doc."""\nfrom __future__ import annotations\n\n\ndef f():\n    return re.escape(\'b\'), ap, Path\n'
+    code, names = restore_imports(new, old)
+    assert names == ["re", "ap", "Path"] and undefined_names(code) == []
+    assert code.startswith('"""Doc."""\nfrom __future__ import annotations\nimport re\nimport argparse as ap\n'
+                           "from pathlib import Path, PurePath\n")
+    assert "import os" not in code
+
+
+def test_restore_imports_leaves_code_alone_when_nothing_is_missing():
+    """Unchanged imports, a removed unused import, and an old file that does not parse change nothing."""
+    old = "import re\nimport os\n\n\ndef f():\n    return re.escape('a')\n"
+    assert restore_imports(old, old) == (old, [])
+    kept = "import re\n\n\ndef f():\n    return re.escape('a')\n"
+    assert restore_imports(kept, old) == (kept, [])
+    assert restore_imports("def f():\n    return re\n", "import re\ndef (") == ("def f():\n    return re\n", [])
