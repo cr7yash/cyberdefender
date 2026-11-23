@@ -182,6 +182,7 @@ the new prompts; the replay then matched that run exactly.)
 
 Also seen in both cache-on runs: **the debugger made things worse**, from 3 passing tests to 0 or 1.
 Its edits to `alert_engine.py` broke tests that had passed.
+The orchestrator now undoes a debugger change that leaves fewer tests passing (PR #15); no real-model run with it has been recorded yet.
 
 ## 3. Full pipeline timing
 To do once P2 and P3 are merged: one cache-off CyberDefender run and one demo-mode run, with time
