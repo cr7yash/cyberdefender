@@ -222,6 +222,54 @@ def add_future_annotations(code: str) -> str:
     return fixed if not syntax_problem(fixed) else code
 
 
+def restore_imports(new: str, old: str) -> tuple[str, list[str]]:
+    """Put back top-level imports that an edit dropped although the new code still uses their names.
+
+    Run 4: the debugger's whole-file fixes kept every function but left out ``import argparse`` and
+    ``import re``, so the tests failed with ``NameError``. Each import statement of ``old`` that binds a
+    name the new code uses without defining is copied back, after the module docstring and the
+    ``__future__`` import. Dropping an import the new code no longer uses is fine.
+
+    Args:
+        new: the new content (must parse).
+        old: the file's current content.
+
+    Returns:
+        (content with the imports put back, the names they restore); ``(new, [])`` when nothing was
+        dropped or ``old`` does not parse.
+    """
+    try:
+        old_tree = ast.parse(old)
+        new_tree = ast.parse(new)
+    except SyntaxError:
+        return new, []
+    missing = set(undefined_names(new))
+    statements, names = [], []
+    for node in old_tree.body:
+        if not isinstance(node, (ast.Import, ast.ImportFrom)) or getattr(node, "module", "") == "__future__":
+            continue
+        bound = {alias.asname or alias.name.split(".")[0] for alias in node.names}
+        if bound & missing:
+            statements.append(ast.get_source_segment(old, node))
+            names += sorted(bound & missing)
+    if not statements:
+        return new, []
+    index = new_tree.body[0].lineno - 1 if new_tree.body else 0  # after the header comments
+    for node in new_tree.body:
+        is_docstring = node is new_tree.body[0] and isinstance(node, ast.Expr) \
+            and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+        if is_docstring or (isinstance(node, ast.ImportFrom) and node.module == "__future__"):
+            index = node.end_lineno
+        else:
+            break
+    lines = new.splitlines(keepends=True)
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    lines[index:index] = [statement + "\n" for statement in statements]
+    fixed = "".join(lines)
+    return (fixed, names) if not syntax_problem(fixed) else (new, [])
+
+
 def finish_file(code: str, path: str, purpose: str) -> str:
     """Apply the generated-code rules: header first, postponed annotations, a docstring everywhere.
 
