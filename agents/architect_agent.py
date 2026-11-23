@@ -7,10 +7,12 @@ Tool ``design(spec_json, use_cache)`` returns an ``AgentResult`` with an ``Archi
 implements, plus the CLI entry point, which is itself one of the modules so the coder writes it and
 ``run_app`` can run it as ``python -m <package>.cli``.
 
-One LLM call in JSON mode. The prompt names the real package (``cyberdefender/``). The reply is
-cleaned, its entry point is repaired in code (see :func:`repair_entry_point`), and it is checked with
-plan rules (module count, paths, every feature covered); a plan that still breaks a rule is retried
-once with the list of problems. The agent calls no tool servers (pure reasoning).
+One LLM call in JSON mode. The prompt names the real package (``cyberdefender/``). The plan also
+names the **shared records**: every dict passed between modules, with its exact keys taken from the
+acceptance criteria; the pipeline gives them to every coder and tester so modules agree on keys. The
+reply is cleaned, its entry point is repaired in code (see :func:`repair_entry_point`), and it is
+checked with plan rules (module count, paths, every feature covered, records present when signatures
+pass dicts); a plan that still breaks a rule is retried once with the list of problems. The agent calls no tool servers (pure reasoning).
 """
 from __future__ import annotations
 
@@ -26,6 +28,7 @@ from common.schemas import AgentResult, ArchitecturePlan, ModulePlan, Spec, Usag
 
 AGENT = "architect"
 MAX_MODULES = 12  # 11 CyberDefender FRs plus a CLI; 8 made the real model drop FR9-FR11
+_DICT_TYPE = re.compile(r"\b(dict|Dict|Mapping)\b")
 server = MCPServer(AGENT, instructions="Plan the Python modules and signatures for a spec.", log_level="WARNING")
 
 # <pkg> is replaced with the real package name. A neutral "<module>" placeholder keeps the model from
@@ -33,13 +36,18 @@ server = MCPServer(AGENT, instructions="Plan the Python modules and signatures f
 SYSTEM_TEMPLATE = (
     "You are a software architect. Plan a small Python 3.11 package named <pkg> for the spec. Reply with "
     'JSON only: {"modules": [{"path": "<pkg>/<module>.py", "purpose": str, "functions": [str], '
-    '"features": ["FR1"]}], "entry_point": "<pkg>/cli.py"}. Rules: at most 12 modules, group closely '
+    '"features": ["FR1"]}], "entry_point": "<pkg>/cli.py", "records": {"<record>": "dict: <key> (<type>), ..."}}. '
+    "Rules: at most 12 modules, group closely "
     "related features, every path inside <pkg>/ with a descriptive module name; no test files. functions: exact public signatures with type "
     "hints and no 'def', e.g. \"add(vault_path: str, master: str) -> None\"; classes as "
     '"ClassName(field: type, ...)". features: the FR ids the module implements; every FR belongs to at '
     "least one module. The entry point <pkg>/cli.py is also listed in modules, implements the CLI with "
     'argparse and has "main(argv: list[str] | None = None) -> int". Use only the standard library, '
-    "scikit-learn, numpy and cryptography. Name functions so each acceptance criterion can be tested directly."
+    "scikit-learn, numpy and cryptography. Name functions so each acceptance criterion can be tested directly. "
+    "records: every dict one module returns and another reads (e.g. a parsed event, an alert), with its exact "
+    "keys and value types, using the field names and values the acceptance criteria give, e.g. "
+    '"dict: order_id (int), status (str: \'open\' | \'paid\'), total (float)". Signatures that pass '
+    "such a dict use dict or list[dict]."
 )
 
 
@@ -151,6 +159,9 @@ def plan_problems(plan: ArchitecturePlan, spec: Spec) -> list[str]:
         problems.append(f"entry_point {plan.entry_point} must also be one of the modules")
     elif not any(f.startswith("main(") for f in entry.functions):
         problems.append(f"{plan.entry_point} needs main(argv: list[str] | None = None) -> int")
+    if not plan.records and any(_DICT_TYPE.search(f) for m in plan.modules for f in m.functions):
+        problems.append("signatures pass dicts but records is empty; list each shared dict's exact keys and "
+                        "value types in records")
     return problems
 
 
@@ -212,6 +223,8 @@ def _check_plan(spec: Spec) -> Any:
             module.path = _clean_path(module.path)
             module.functions = [s for s in (_clean_signature(f) for f in module.functions) if s]
             module.features = [f.strip().upper() for f in module.features]
+        plan.records = {name.strip(): shape.strip() for name, shape in plan.records.items()
+                         if name.strip() and shape.strip()}
         repair_entry_point(plan, package_name(spec))
         problems = plan_problems(plan, spec)
         if problems:
