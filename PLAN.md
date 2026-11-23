@@ -89,7 +89,7 @@ with a `tools` list. Put the result in `config.yaml` (`models.debugger`).
 **MCP trace:** `common/mcp_client.py` logs every tool call it makes (caller, server, tool, argument size,
 latency, usage returned). Agents use the same client, so their tool calls are logged too, and they send
 their part of the trace back with their result. The orchestrator writes `output/<run_id>/trace.json`, and the UI shows it.
-In the demo, also open one server in MCP Inspector (`mcp dev agents/coder_agent.py`) to prove the servers are real MCP servers.
+In the demo, also open one server in MCP Inspector (`PYTHONPATH=. mcp dev agents/coder_agent.py`; without `PYTHONPATH=.` the import of `agents` fails) to prove the servers are real MCP servers.
 
 **LLM usage tracking:** every agent tool returns `{"result": ..., "usage": {"calls": n, "prompt_tokens": p, "completion_tokens": c, "cache_hits": h}, "trace": [...]}`.
 - Ollama reports `prompt_eval_count` and `eval_count` on each response. Read both with a default of 0,
