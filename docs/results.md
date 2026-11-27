@@ -233,8 +233,35 @@ read `severity`, which its alerts do not have (`KeyError: 'severity'`). Shared r
 architect, coder and tester prompts) target exactly this.
 
 ## 3. Full pipeline timing
-To do once P2 and P3 are merged: one cache-off CyberDefender run and one demo-mode run, with time
-and tokens per stage from `result.json` (`stage_seconds`, `usage_by_agent`).
+All 11 CyberDefender FRs, cache off, on `main` at `3d57281` (rollback with the missing-name check,
+#24; before shared records and the import restore). It made 11 modules. Ollama was stopped during
+repair round 2, so the run wrote no `result.json`: times are from the progress log and there are no
+token counts. The demo-mode column is run 4 (§2).
+
+| Stage | Full, 11 FRs (s) | Demo, 3 FRs, run 4 (s) | Full per module (s) |
+|---|---|---|---|
+| requirements | 186 | 68 | — |
+| architect | 65 | 43 | — |
+| coder | 816 | 176 | 74 |
+| tester | 643 | 253 | 58 |
+| tests, initial | 8 | — | — |
+| debugger, round 1 | 1,292 | — | 117 per failing file |
+| **Up to the end of round 1** | **~3,014 (50 min)** | 1,158 (both rounds) | |
+
+| Tests (passed / failed / errors) | Full, 11 FRs |
+|---|---|
+| initial | 7 / 22 / 4 |
+| after repair round 1 | 8 / 21 / 4 |
+
+- **Writing code and tests scales linearly:** 130–145 s per module (11 modules in 1,459 s, 3 in
+  429 s). The debugger scales with the number of failing test files: 11 `fix` calls in round 1.
+- **The rollback fired for real.** Of the 11 `fix` calls in round 1, 6 changed nothing and 5 changed
+  a file; 3 of those 5 left fewer tests passing (`anomaly_detection.py` 8 → 7, `log_parser.py`
+  8 → 6, `rules.py` 8 → 7) and were undone. The 2 kept changes raised the count from 7 to 8.
+- **Round 2 did not finish.** Its first call failed with Ollama's `token repeat limit reached` (the
+  model looped on the same tokens; the pipeline logged it and went on), and the next calls found
+  Ollama stopped.
+- A full run is about 1 hour, which is why the demo uses 3 FRs.
 
 ## 4. Before/after optimisation
 Every row is measured on a real run above, with the same inputs before and after; the section it
@@ -262,7 +289,7 @@ tool call; it is now the main cost to cut.
 | Build modules CLI-last, each coder sees only earlier modules | run 2: every test file failed with a circular import | runs 3-4: no circular imports | §2 |
 | At most 3 failures per test file (was 10 in total) | `test_rules.py` sent 0 of its 8 failures | every failing file reaches the debugger | §2 run 3 |
 | Lenient tool-call parsing, "cut off" only at the cap (#17) | run 3: 0 of 4 tool calls parsed, 0 writes | run 4: 20 tool calls, 3 writes | §2 run 4 |
-| Undo a debugger change that makes tests worse (#15, #24) | cache-on runs: 3 passing → 0 or 1 | not triggered in run 4 (the counts never fell; #24 would have undone the dropped imports); covered by end-to-end tests | §2 run 4 |
+| Undo a debugger change that makes tests worse (#15, #24) | cache-on runs: 3 passing → 0 or 1 | full run: 3 of 5 changes undone (8 → 7, 8 → 6, 8 → 7), the count rose 7 → 8; not triggered in run 4 (the counts never fell; #24 would have undone the dropped imports) | §2 run 4, §3 |
 
 ### Not better yet
 Generated tests passing has stayed at 3 of 21 since run 3. The remaining failures are dict-key
