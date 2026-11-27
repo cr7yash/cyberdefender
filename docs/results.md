@@ -232,9 +232,115 @@ The remaining failures are the dict-key mismatch from run 3: the parser returns 
 read `severity`, which its alerts do not have (`KeyError: 'severity'`). Shared records (#22 plus the
 architect, coder and tester prompts) target exactly this.
 
+### Demo mode with shared records: `output/sample_run` (run 5, 2026-11-26)
+Same command, cache off, on `main` at `d47ff9f`: the architect plans shared records (#22, #25), the
+coder and tester get them, and the debugger puts back imports an edit dropped (#26). This run is the
+committed `output/sample_run/`. 3 modules (`log_parser`, `rules`, `cli`).
+
+| Stage | Run 4 s | Run 5 s | Run 5 calls | Run 5 prompt tok | Run 5 output tok |
+|---|---|---|---|---|---|
+| requirements | 68 | 76 | 4 | 2,807 | 1,074 |
+| architect | 43 | 46 | 2 (1 retry) | 2,431 | 787 |
+| coder | 176 | 137 | 3 | 2,022 | 2,425 |
+| tester | 253 | 302 | 3 | 1,799 | 5,049 |
+| debugger | 612 | 828 | 19 | 74,722 | 10,894 |
+| **Total** | **1,158** | **1,484 (~25 min)** | **31** | **83,781** | **20,229** |
+
+| Tests (passed / failed / errors) | Run 4 | Run 5 |
+|---|---|---|
+| initial | 3 / 18 / 0 | 4 / 20 / 0 |
+| after repair round 1 | 3 / 18 / 0 | 4 / 20 / 0 |
+| after repair round 2 | 3 / 18 / 0 | 4 / 20 / 0 |
+| app (`scan auth.log`) exit code | 1 | **0** (prints `0 alerts`) |
+
+The architect planned 3 records:
+
+```
+SSHEvent:  dict: type (str), user (str), src_ip (str), timestamp (datetime)
+FlowEvent: dict: timestamp (datetime), src_ip (str), dst_ip (str), dst_port (int), protocol (str), bytes (int), packets (int)
+Alert:     dict: rule (str), severity (str), src_ip (str), timestamp (datetime)
+```
+
+**Keys now agree.** The parser, the rules and their tests use the same keys; the `KeyError:
+'severity'` and `event_type`/`type` mismatches of runs 3 and 4 are gone, and no import was dropped.
+The app runs to the end for the first time.
+
+**Values still do not.** The records give `type (str)` but not its values, so the parser returns the
+log word (`'Failed'`, `'Accepted'`) while the rules and tests expect `'failed_login'` and
+`'successful_login'`. That one mismatch fails the parser tests and is why the app finds `0 alerts` in
+`auth.log`. The same gap breaks port scans: the rules check `event['type'] == 'flow'`, a key
+`FlowEvent` does not have. The other failures are test-side: the CLI tests call `main([log])`
+without the `scan` command, and the parser tests expect year 2023 from syslog lines that have no
+year (the parser gives 1900).
+
+**The debugger did not help this time.** 6 `fix` calls: 4 changed nothing, 1 changed `rules.py`
+without changing the counts, and 1 failed with Ollama's `token repeat limit reached`. It used 82% of
+the run's tokens (85,616 of 104,010).
+
 ## 3. Full pipeline timing
-To do once P2 and P3 are merged: one cache-off CyberDefender run and one demo-mode run, with time
-and tokens per stage from `result.json` (`stage_seconds`, `usage_by_agent`).
+All 11 CyberDefender FRs, cache off, on `main` at `3d57281` (rollback with the missing-name check,
+#24; before shared records and the import restore). It made 11 modules. Ollama was stopped during
+repair round 2, so the run wrote no `result.json`: times are from the progress log and there are no
+token counts. The demo-mode column is run 4 (§2).
+
+| Stage | Full, 11 FRs (s) | Demo, 3 FRs, run 4 (s) | Full per module (s) |
+|---|---|---|---|
+| requirements | 186 | 68 | — |
+| architect | 65 | 43 | — |
+| coder | 816 | 176 | 74 |
+| tester | 643 | 253 | 58 |
+| tests, initial | 8 | — | — |
+| debugger, round 1 | 1,292 | — | 117 per failing file |
+| **Up to the end of round 1** | **~3,014 (50 min)** | 1,158 (both rounds) | |
+
+| Tests (passed / failed / errors) | Full, 11 FRs |
+|---|---|
+| initial | 7 / 22 / 4 |
+| after repair round 1 | 8 / 21 / 4 |
+
+- **Writing code and tests scales linearly:** 130–145 s per module (11 modules in 1,459 s, 3 in
+  429 s). The debugger scales with the number of failing test files: 11 `fix` calls in round 1.
+- **The rollback fired for real.** Of the 11 `fix` calls in round 1, 6 changed nothing and 5 changed
+  a file; 3 of those 5 left fewer tests passing (`anomaly_detection.py` 8 → 7, `log_parser.py`
+  8 → 6, `rules.py` 8 → 7) and were undone. The 2 kept changes raised the count from 7 to 8.
+- **Round 2 did not finish.** Its first call failed with Ollama's `token repeat limit reached` (the
+  model looped on the same tokens; the pipeline logged it and went on), and the next calls found
+  Ollama stopped.
+- A full run is about 1 hour, which is why the demo uses 3 FRs.
 
 ## 4. Before/after optimisation
-To do in Y4.
+Every row is measured on a real run above, with the same inputs before and after; the section it
+comes from is in the last column.
+
+### Tokens and time
+| Change | Before | After | From |
+|---|---|---|---|
+| Requirements: one call per FR instead of one spec call | 1 call, 3,598 prompt + 3,072 output tok (cap), 183 s, **cut off, invalid JSON** | 12 calls, 6,242 + 3,435 tok, 286 s, all 31 criteria word for word | §1, §2 |
+| Architect prompt fixes (#9) | 0 of 4 plans valid; run 1: 2 calls, 61 s | 5 of 5 valid; run 2: 1 call, 18 s | §2 |
+| Tester: higher cap, shorter tests, keep what parses (#10, #12) | run 1: 625 s, 10,880 output tok, 2 of 4 files cut off | run 2: 257 s, 4,838 tok, none cut off | §2 |
+| Library frames hidden in failure messages | collection error ~1,500 chars | 232 chars | §2 |
+| Response cache (demo mode, 3 FRs) | cold: 1,043 s, 23 calls, 76,063 tok | warm: 194 s, 4 calls, 18,757 tok | §2 warm-cache |
+| Same failure gives the same message (no temp paths or addresses) | warm: 194 s, 4 calls, 18,757 tok | warm: **10 s, 0 calls, 0 tok** | §2 warm-cache |
+
+Demo-mode wall time went from 1,449 s (run 1) to 737 s (run 3), -49%. Run 4 took longer (1,158 s)
+because the debugger finally works: its tool calls parse, so it runs its full loop (612 s, 79% of the
+tokens). Each debugger step re-sends the whole conversation, so its prompt tokens grow with every
+tool call; it is now the main cost to cut.
+
+### Correctness
+| Change | Before | After | From |
+|---|---|---|---|
+| Keep running other test files after a collection error | runs 1-2: 0 / 0 / 3 (one broken file hid the rest) | run 3: 3 / 18 / 0, every test file runs | §2 |
+| Build modules CLI-last, each coder sees only earlier modules | run 2: every test file failed with a circular import | runs 3-4: no circular imports | §2 |
+| At most 3 failures per test file (was 10 in total) | `test_rules.py` sent 0 of its 8 failures | every failing file reaches the debugger | §2 run 3 |
+| Lenient tool-call parsing, "cut off" only at the cap (#17) | run 3: 0 of 4 tool calls parsed, 0 writes | run 4: 20 tool calls, 3 writes | §2 run 4 |
+| Undo a debugger change that makes tests worse (#15, #24) | cache-on runs: 3 passing → 0 or 1 | full run: 3 of 5 changes undone (8 → 7, 8 → 6, 8 → 7), the count rose 7 → 8; not triggered in run 4 (the counts never fell; #24 would have undone the dropped imports) | §2 run 4, §3 |
+| Shared records in the plan, given to every coder and tester (#22, #25) | runs 3-4: `type` vs `event_type`, `KeyError: 'severity'`; 3 / 18 / 0; app exit 2, then 1 | run 5: keys agree across modules; 4 / 20 / 0; app exit 0 | §2 run 5 |
+
+### Not better yet
+Generated tests passing went from 3 of 21 (runs 3-4) to only 4 of 24 (run 5). Shared records fixed
+the key mismatches, but not the values: the records name `type (str)` without its allowed values, so
+the parser returns `'Failed'` where the rules and tests expect `'failed_login'`. The next step is to
+have the architect list allowed values for fields like `type` in the records (its prompt already
+shows the form, `status (str: 'open' | 'paid')`, but the model left it out). The debugger, now the
+main cost (82% of tokens), did not fix any of these in run 5.

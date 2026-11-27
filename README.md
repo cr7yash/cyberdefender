@@ -184,26 +184,30 @@ covers agent-to-tool calls as well as orchestrator-to-agent calls. It is saved a
 Measured on an Apple Silicon Mac, model on the GPU, cache off, demo mode with FR1, FR2 and FR9. Full
 tables and the reasons behind every change are in [`docs/results.md`](docs/results.md).
 
-| | Run 1 | Run 2 | Run 3 (current `main`) |
-|---|---|---|---|
-| Wall time | 1,449 s | 835 s | **737 s** |
-| LLM calls | 27 | 29 | 26 |
-| Tokens (prompt + output) | 69,138 | 71,910 | 65,932 |
-| Generated tests (passed / failed / errors) | 0 / 7 / 3 | 0 / 0 / 2 | **3 / 18 / 0** |
+| | Run 1 | Run 3 | Run 4 | Run 5 (`output/sample_run`) |
+|---|---|---|---|---|
+| Wall time | 1,449 s | 737 s | 1,158 s | 1,484 s |
+| LLM calls | 27 | 26 | 31 | 31 |
+| Tokens (prompt + output) | 69,138 | 65,932 | 92,376 | 104,010 |
+| Generated tests (passed / failed / errors) | 0 / 7 / 3 | 3 / 18 / 0 | 3 / 18 / 0 | **4 / 20 / 0** |
+| App (`scan auth.log`) exit code | — | 2 | 1 | **0** |
 
-From run 1 to run 3 the time halved and generated test files went from failing to import to running.
-The tests do not pass yet. The open causes, and who fixes each, are listed in `docs/results.md`.
+From run 1 to run 3 the time halved and the generated test files went from failing to import to
+running. From run 4 on, the debugger's tool calls parse and it edits files, so runs take longer and
+the debugger uses about 80% of the tokens. Run 5 adds shared records: modules now agree on dict keys
+and the app runs to the end, but most tests still fail on values (`'Failed'` vs `'failed_login'`).
+Details, and what comes next, are in `docs/results.md`.
 
 ---
 
 ## Demo plan
-A cache-off run of 3 FRs takes about 12 minutes, too long to wait for on stage. So the live demo has
+A cache-off run of 3 FRs takes about 25 minutes, too long to wait for on stage. So the live demo has
 three parts, and the order is chosen so nothing depends on the model being fast.
 
 **Before the demo (same day)**
 1. `ollama serve`, then load both models once so the first call is not slow.
 2. In the UI, run the exact demo input (CyberDefender example, the chosen FRs) with **Use cache on**.
-   This fills the cache (about 17 minutes for 3 FRs). Then run it once more and check that it takes
+   This fills the cache (about 25 minutes for 3 FRs). Then run it once more and check that it takes
    seconds and shows 0 LLM calls. Any change to the inputs, the FRs, a prompt or a model misses the cache.
 3. Check that `output/sample_run` opens under **Past runs**.
 

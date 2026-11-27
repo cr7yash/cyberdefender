@@ -1,0 +1,46 @@
+{
+  "by_agent": {
+    "requirements": {
+      "calls": 4,
+      "prompt_tokens": 2807,
+      "completion_tokens": 1074,
+      "cache_hits": 0,
+      "total_tokens": 3881
+    },
+    "architect": {
+      "calls": 2,
+      "prompt_tokens": 2431,
+      "completion_tokens": 787,
+      "cache_hits": 0,
+      "total_tokens": 3218
+    },
+    "coder": {
+      "calls": 3,
+      "prompt_tokens": 2022,
+      "completion_tokens": 2425,
+      "cache_hits": 0,
+      "total_tokens": 4447
+    },
+    "tester": {
+      "calls": 3,
+      "prompt_tokens": 1799,
+      "completion_tokens": 5049,
+      "cache_hits": 0,
+      "total_tokens": 6848
+    },
+    "debugger": {
+      "calls": 19,
+      "prompt_tokens": 74722,
+      "completion_tokens": 10894,
+      "cache_hits": 0,
+      "total_tokens": 85616
+    }
+  },
+  "totals": {
+    "calls": 31,
+    "prompt_tokens": 83781,
+    "completion_tokens": 20229,
+    "cache_hits": 0,
+    "total_tokens": 104010
+  }
+}
