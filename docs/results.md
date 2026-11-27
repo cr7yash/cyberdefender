@@ -232,6 +232,51 @@ The remaining failures are the dict-key mismatch from run 3: the parser returns 
 read `severity`, which its alerts do not have (`KeyError: 'severity'`). Shared records (#22 plus the
 architect, coder and tester prompts) target exactly this.
 
+### Demo mode with shared records: `output/sample_run` (run 5, 2026-11-26)
+Same command, cache off, on `main` at `d47ff9f`: the architect plans shared records (#22, #25), the
+coder and tester get them, and the debugger puts back imports an edit dropped (#26). This run is the
+committed `output/sample_run/`. 3 modules (`log_parser`, `rules`, `cli`).
+
+| Stage | Run 4 s | Run 5 s | Run 5 calls | Run 5 prompt tok | Run 5 output tok |
+|---|---|---|---|---|---|
+| requirements | 68 | 76 | 4 | 2,807 | 1,074 |
+| architect | 43 | 46 | 2 (1 retry) | 2,431 | 787 |
+| coder | 176 | 137 | 3 | 2,022 | 2,425 |
+| tester | 253 | 302 | 3 | 1,799 | 5,049 |
+| debugger | 612 | 828 | 19 | 74,722 | 10,894 |
+| **Total** | **1,158** | **1,484 (~25 min)** | **31** | **83,781** | **20,229** |
+
+| Tests (passed / failed / errors) | Run 4 | Run 5 |
+|---|---|---|
+| initial | 3 / 18 / 0 | 4 / 20 / 0 |
+| after repair round 1 | 3 / 18 / 0 | 4 / 20 / 0 |
+| after repair round 2 | 3 / 18 / 0 | 4 / 20 / 0 |
+| app (`scan auth.log`) exit code | 1 | **0** (prints `0 alerts`) |
+
+The architect planned 3 records:
+
+```
+SSHEvent:  dict: type (str), user (str), src_ip (str), timestamp (datetime)
+FlowEvent: dict: timestamp (datetime), src_ip (str), dst_ip (str), dst_port (int), protocol (str), bytes (int), packets (int)
+Alert:     dict: rule (str), severity (str), src_ip (str), timestamp (datetime)
+```
+
+**Keys now agree.** The parser, the rules and their tests use the same keys; the `KeyError:
+'severity'` and `event_type`/`type` mismatches of runs 3 and 4 are gone, and no import was dropped.
+The app runs to the end for the first time.
+
+**Values still do not.** The records give `type (str)` but not its values, so the parser returns the
+log word (`'Failed'`, `'Accepted'`) while the rules and tests expect `'failed_login'` and
+`'successful_login'`. That one mismatch fails the parser tests and is why the app finds `0 alerts` in
+`auth.log`. The same gap breaks port scans: the rules check `event['type'] == 'flow'`, a key
+`FlowEvent` does not have. The other failures are test-side: the CLI tests call `main([log])`
+without the `scan` command, and the parser tests expect year 2023 from syslog lines that have no
+year (the parser gives 1900).
+
+**The debugger did not help this time.** 6 `fix` calls: 4 changed nothing, 1 changed `rules.py`
+without changing the counts, and 1 failed with Ollama's `token repeat limit reached`. It used 82% of
+the run's tokens (85,616 of 104,010).
+
 ## 3. Full pipeline timing
 All 11 CyberDefender FRs, cache off, on `main` at `3d57281` (rollback with the missing-name check,
 #24; before shared records and the import restore). It made 11 modules. Ollama was stopped during
@@ -290,8 +335,12 @@ tool call; it is now the main cost to cut.
 | At most 3 failures per test file (was 10 in total) | `test_rules.py` sent 0 of its 8 failures | every failing file reaches the debugger | §2 run 3 |
 | Lenient tool-call parsing, "cut off" only at the cap (#17) | run 3: 0 of 4 tool calls parsed, 0 writes | run 4: 20 tool calls, 3 writes | §2 run 4 |
 | Undo a debugger change that makes tests worse (#15, #24) | cache-on runs: 3 passing → 0 or 1 | full run: 3 of 5 changes undone (8 → 7, 8 → 6, 8 → 7), the count rose 7 → 8; not triggered in run 4 (the counts never fell; #24 would have undone the dropped imports) | §2 run 4, §3 |
+| Shared records in the plan, given to every coder and tester (#22, #25) | runs 3-4: `type` vs `event_type`, `KeyError: 'severity'`; 3 / 18 / 0; app exit 2, then 1 | run 5: keys agree across modules; 4 / 20 / 0; app exit 0 | §2 run 5 |
 
 ### Not better yet
-Generated tests passing has stayed at 3 of 21 since run 3. The remaining failures are dict-key
-mismatches between modules (`type` vs `event_type`, a missing `severity`). Shared records (#22, plus
-the architect, coder and tester prompts) target them; the final run will show whether they help.
+Generated tests passing went from 3 of 21 (runs 3-4) to only 4 of 24 (run 5). Shared records fixed
+the key mismatches, but not the values: the records name `type (str)` without its allowed values, so
+the parser returns `'Failed'` where the rules and tests expect `'failed_login'`. The next step is to
+have the architect list allowed values for fields like `type` in the records (its prompt already
+shows the form, `status (str: 'open' | 'paid')`, but the model left it out). The debugger, now the
+main cost (82% of tokens), did not fix any of these in run 5.
