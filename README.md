@@ -249,7 +249,23 @@ config.yaml    models, token caps, context size, repair limits, cache
 |---|---|---|
 | Owns | LLM client and usage tracking, MCP client and trace, workspace and test_runner servers, orchestrator and CLI, schemas, end-to-end runs and results | CyberDefender inputs and samples, agent design doc, all five agents, Streamlit UI, Q&A and demo docs |
 
-Each of us reviewed and merged the other's pull requests. See `PLAN.md` §4 for the full task split.
+Each of us reviewed the other's pull requests. Most were merged by the other person; a few near the
+deadline were merged by their author (see `docs/qa_prep.md`, answer 25). See `PLAN.md` §4 for the
+full task split.
+
+## AI tool use
+We used **Claude Code** (Anthropic) as a coding assistant while building this project. This is separate
+from the AI Coder itself, which runs only local Ollama models and makes no calls to Claude.
+
+- **How:** each of us ran Claude Code on our own machine for our own tasks, starting from the task
+  prompts in `PLAN.md` §7. Both assistants followed the same rules in `AGENTS.md` (`CLAUDE.md` loads
+  it): file headers, docstrings, file ownership, one branch per task, small commits.
+- **What it helped with:** drafting code, tests and docs, finding bugs, and reviewing pull requests.
+- **How we checked it:** we read each diff and ran `pytest -q` before committing, and reviewed each
+  other's pull requests. On the last day Yash was busy, so Praharsha fixed the `sample_run` download
+  and merged #29 and #30 without his review, as agreed between us. The numbers in `docs/results.md`
+  come from real runs on our machine.
+- **Responsibility:** we can explain all of the code, and we are responsible for it.
 
 ## Credits
 - [Model Context Protocol Python SDK](https://github.com/modelcontextprotocol/python-sdk) for the
