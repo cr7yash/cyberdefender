@@ -1,6 +1,7 @@
 # Author: Praharsha Nelaturi (94725656)
 # File: tests/test_ui_helpers.py — tests for the UI's Streamlit-free helpers
 """Tests for ui/helpers.py on a hand-made run folder. No Ollama needed."""
+import io
 import time
 import zipfile
 
@@ -142,6 +143,16 @@ def test_downloads_offer_the_zip_and_existing_reports(run):
     """The zip and the JSON reports that exist are offered; missing ones are skipped."""
     names = [name for _, name, _ in helpers.run_downloads(run)]
     assert names == [f"{run.run_id}.zip", f"{run.run_id}-usage.json", f"{run.run_id}-result.json"]
+
+
+def test_downloads_rebuild_a_missing_zip_from_the_run_folder(run):
+    """A run whose zip_path points to another machine still offers its code and tests as a zip."""
+    moved = run.model_copy(update={"zip_path": "/elsewhere/old.zip"})
+    label, name, data = helpers.run_downloads(moved)[0]
+    assert label == "Project zip (code + tests)" and name == f"{run.run_id}.zip"
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        assert sorted(zf.namelist()) == [f"{run.run_id}/{f}" for f in sorted(run.files)]
+    assert helpers.run_downloads(moved.model_copy(update={"files": ["../x.py", "gone.py"]}))[0][0] == "usage.json"
 
 
 def test_rerun_tests_and_run_app_go_through_mcp(run, output_dir):
