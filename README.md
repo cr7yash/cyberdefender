@@ -225,9 +225,6 @@ three parts, and the order is chosen so nothing depends on the model being fast.
 - Ollama is slow or down: skip step 1 and open `sample_run` from **Past runs**. Every tab works from it.
 - MCP Inspector does not start: show `trace.json` and the server code instead.
 
-The full speaking script and the expected TA questions are in `docs/demo_script.md` and
-`docs/qa_prep.md`.
-
 ---
 
 ## Repository layout
@@ -250,8 +247,7 @@ config.yaml    models, token caps, context size, repair limits, cache
 | Owns | LLM client and usage tracking, MCP client and trace, workspace and test_runner servers, orchestrator and CLI, schemas, end-to-end runs and results | CyberDefender inputs and samples, agent design doc, all five agents, Streamlit UI, Q&A and demo docs |
 
 Each of us reviewed the other's pull requests. Most were merged by the other person; a few near the
-deadline were merged by their author (see `docs/qa_prep.md`, answer 25). See `PLAN.md` §4 for the
-full task split.
+deadline were merged by their author. See `PLAN.md` §4 for the full task split.
 
 ## AI tool use
 We used **Claude Code** (Anthropic) as a coding assistant while building this project. This is separate
