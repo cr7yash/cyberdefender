@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import io
 import re
 import threading
 import time
+import zipfile
 from pathlib import Path
 
 from common.config import REPO_ROOT
@@ -492,6 +494,31 @@ def call_graph_rows(result: RunResult) -> list[dict[str, object]]:
     return [{"caller": c, "server": s, "calls": n} for (c, s), n in sorted(counts.items())]
 
 
+def zip_run_files(result: RunResult) -> bytes:
+    """Zip a run's files in memory, for a run whose saved zip is missing.
+
+    A committed run such as ``output/sample_run`` keeps its folder but not its zip, and its
+    ``zip_path`` points to the machine that made it. The layout matches ``workspace.zip_project``.
+
+    Args:
+        result: the run (its ``run_id`` and ``files``).
+
+    Returns:
+        The zip's bytes; empty if none of the run's files exist.
+    """
+    buffer, written = io.BytesIO(), 0
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        for rel in result.files:
+            try:
+                path = safe_path(result.run_id, rel)
+            except PathRejected:
+                continue
+            if path.is_file():
+                zf.write(path, f"{result.run_id}/{rel}")
+                written += 1
+    return buffer.getvalue() if written else b""
+
+
 def run_downloads(result: RunResult) -> list[tuple[str, str, bytes]]:
     """Collect the files a run offers for download.
 
@@ -504,6 +531,8 @@ def run_downloads(result: RunResult) -> list[tuple[str, str, bytes]]:
     files = []
     if result.zip_path and Path(result.zip_path).is_file():
         files.append(("Project zip (code + tests)", Path(result.zip_path).name, Path(result.zip_path).read_bytes()))
+    elif archive := zip_run_files(result):
+        files.append(("Project zip (code + tests)", f"{result.run_id}.zip", archive))
     for name in ("usage.json", "trace.json", "result.json"):
         path = run_folder(result.run_id) / name
         if path.is_file():
