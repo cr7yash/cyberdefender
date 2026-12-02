@@ -6,8 +6,8 @@
 **Speakers.** Praharsha drives the UI and explains the agents. Yash explains the MCP layer and LLM
 usage. Both answer questions; the likely ones are in [`qa_prep.md`](qa_prep.md).
 
-**Why the live run uses a warm cache.** A cache-off run of 3 FRs takes about 12 minutes
-([`results.md`](results.md)), more than the whole demo. So the live run replays cached LLM answers:
+**Why the live run uses a warm cache.** A cache-off run of 3 FRs takes about 25 minutes
+([`results.md`](results.md), run 5), more than the whole demo. So the live run replays cached LLM answers:
 every agent and tool still runs as a real MCP call, and the tests and the app run for real; only the
 model's answers come from the cache. The real call and token counts come from `output/sample_run`,
 which was recorded with the cache off.
@@ -21,7 +21,7 @@ which was recorded with the cache off.
 2. `source .venv/bin/activate && pytest -q`. It must pass.
 3. `streamlit run ui/app.py`. Click **Load CyberDefender example**. Pick **FR1, FR2, FR9** under
    **Demo mode: only these FRs**. Keep **Use cache** on. Click **Generate** and let it finish (about
-   17 minutes; this fills the cache).
+   25 minutes; this fills the cache).
 4. Click **Generate** again with the same inputs. It must finish in seconds, and **LLM Usage** must
    show 0 calls with cache hits only. If it calls the model, something changed (inputs, FRs, a
    prompt, a model, `config.yaml`); fix that, then repeat steps 3 and 4.
@@ -64,12 +64,10 @@ Praharsha after step 6.
 
 ## Honest answers about the current results
 
-- **"Why do so few tests pass?"** The pipeline runs end to end, but the 7B models still disagree on
-  shared dict keys between modules (one module writes `type`, another reads `event_type`). The fix
-  (shared record shapes from the architect) is in progress; the numbers per run are in
-  [`results.md`](results.md).
-- **"Why is the live run cached?"** A cache-off run takes about 12 minutes on a laptop; the cache-off
+- **"Why do so few tests pass?"** The pipeline runs end to end, and since the architect plans shared
+  record shapes, the modules agree on dict keys and the app exits with 0. But in `sample_run` only 4
+  of 24 tests pass: the records name `type (str)` without its values, so the parser returns
+  `'Failed'` where the rules and tests expect `'failed_login'`. Listing allowed values in the records
+  is the next step; the numbers per run are in [`results.md`](results.md).
+- **"Why is the live run cached?"** A cache-off run takes about 25 minutes on a laptop; the cache-off
   numbers are in `sample_run`, and the cache key is explained in `qa_prep.md`.
-
-Update the timings and pass counts here after the final cache-off run is committed as
-`output/sample_run`.

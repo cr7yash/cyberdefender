@@ -166,7 +166,7 @@ costs a few dozen tokens, and the agent checks that the old text appears exactly
 *Proof:* `config.yaml` (comments), `docs/results.md` §1.
 
 **18. Why is the demo run cached?** *(Yash)*
-A cache-off run of 3 FRs takes about 12 minutes on a laptop. The warm-cache replay still runs every
+A cache-off run of 3 FRs takes about 25 minutes on a laptop. The warm-cache replay still runs every
 MCP call, the tests and the app for real; only the model's answers are replayed. The cache-off
 numbers are in `output/sample_run`.
 *Proof:* `docs/results.md` "Warm-cache replay".
@@ -204,9 +204,11 @@ offline with sample files.
 ## Limitations (say them before the TA does)
 
 **23. What doesn't work yet?** *(Both)*
-- **Few generated tests pass.** The 7B models disagree on dict keys shared between modules. Fix in
-  progress: shared record shapes from the architect.
-- **Slow:** a full cache-off run takes 12+ minutes on a laptop.
+- **Few generated tests pass** (4 of 24 in `sample_run`). Shared record shapes from the architect
+  fixed the dict-key mismatches, but not the values: the parser returns `'Failed'` where the rules
+  and tests expect `'failed_login'`.
+- **Slow:** a cache-off run takes about 25 minutes for 3 FRs and about an hour for all 11, mostly
+  in the debugger (82% of the tokens in `sample_run`).
 - **Results vary** from run to run (temperature 0.2), so we report measured runs, not best cases.
 - **No container sandbox** for generated code.
 - **Only Python and pytest**, and a single machine (stdio).
